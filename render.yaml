@@ -6,23 +6,20 @@ services:
     name: autodesk
     runtime: python
     region: frankfurt              # Render's closest region to Ghana
-    plan: 0.5c-512mb               # "Starter", $7/month. Not "free": free services sleep after
-                                   # 15 idle minutes (the queue would stop) and lose their files.
+    plan: free                     # Data lives in MongoDB, so nothing is lost on restarts. But free
+                                   # services sleep after 15 idle minutes and the queue pauses until the
+                                   # next visit: use "starter" ($7/month) for long collections.
     branch: main
     autoDeployTrigger: commit      # redeploy on every push to main
     buildCommand: pip install -r requirements.txt
     startCommand: python web.py
     healthCheckPath: /healthz
     maxShutdownDelaySeconds: 60    # let the queue stop cleanly during a redeploy
-    disk:                          # keeps bulk.db (batches, history, saved cards) across deploys
-      name: data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: PYTHON_VERSION
         value: "3.12.8"
-      - key: BULK_DB_PATH
-        value: /var/data/bulk.db
+      - key: DATABASE_NAME           # MongoDB database for collections, saved cards and settings
+        value: AutoDesk
       - key: TIMEZONE
         value: Africa/Accra
       - key: DASHBOARD_USER
@@ -41,6 +38,13 @@ services:
       - key: CHARGE_EMAIL
         sync: false
       - key: BUSINESS_NAME
+        sync: false
+      # MongoDB Atlas address with <db_username>/<db_password> left in, plus the real values
+      - key: DATABASE_URL
+        sync: false
+      - key: DB_USERNAME
+        sync: false
+      - key: DB_PASSWORD
         sync: false
       # Optional: leave empty to use this service's https://<name>.onrender.com address
       - key: PUBLIC_BASE_URL

@@ -61,25 +61,25 @@ class MomoSignups:
         if network not in DEBIT_CHANNEL:
             raise MomoSignupError("Auto-debit works with MTN MoMo and Telecel Cash numbers only.")
         hour_ago = time.time() - 3600
-        if self.store.recent_mandate_attempts(phone, None, hour_ago) >= MAX_PER_NUMBER_PER_HOUR:
+        if await self.store.recent_mandate_attempts(phone, None, hour_ago) >= MAX_PER_NUMBER_PER_HOUR:
             raise MomoSignupError("Too many attempts for this number. Try again in an hour.")
-        if self.store.recent_mandate_attempts(None, ip, hour_ago) >= MAX_PER_ADDRESS_PER_HOUR:
+        if await self.store.recent_mandate_attempts(None, ip, hour_ago) >= MAX_PER_ADDRESS_PER_HOUR:
             raise MomoSignupError("Too many attempts. Try again in an hour.")
         name = re.sub(r"\s+", " ", name).strip()[:80]
         reference = f"MD{secrets.token_hex(10)}"
-        mandate_id = self.store.create_mandate(phone, network, name, reference, momo_consent(self.config), ip)
+        mandate_id = await self.store.create_mandate(phone, network, name, reference, momo_consent(self.config), ip)
         try:
             data = await self.hubtel.preapproval_initiate(
                 network=network, phone=phone, reference=reference,
                 callback_url=f"{self.config.public_base_url}/hubtel/preapproval-callback")
         except HubtelError as exc:
-            self.store.update_mandate(mandate_id, status="failed", message=str(exc))
+            await self.store.update_mandate(mandate_id, status="failed", message=str(exc))
             log.warning("preapproval start failed for %s: %s", phone, exc)
             raise MomoSignupError("We couldn't start the approval. Check the number and try again.")
-        self._apply(mandate_id, data)
-        return self.public(self.store.mandate(mandate_id))
+        await self._apply(mandate_id, data)
+        return self.public(await self.store.mandate(mandate_id))
 
-    def _apply(self, mandate_id: int, data: dict) -> None:
+    async def _apply(self, mandate_id: int, data: dict) -> None:
         fields = {}
         if data.get("hubtelPreApprovalId") or data.get("hubtelPreapprovalId"):
             fields["preapproval_id"] = data.get("hubtelPreApprovalId") or data.get("hubtelPreapprovalId")
@@ -94,10 +94,10 @@ class MomoSignups:
             fields.update(status="failed", message={"EXPIRED": "The approval request expired",
                                                     "REJECTED": "The approval was declined"}.get(status, "The approval failed"))
         if fields:
-            self.store.update_mandate(mandate_id, **fields)
+            await self.store.update_mandate(mandate_id, **fields)
 
     async def verify_otp(self, reference: str, code: str) -> dict:
-        row = self.store.mandate_by_reference(reference)
+        row = await self.store.mandate_by_reference(reference)
         if not row or row["status"] != "pending" or row["verification_type"] != "OTP":
             raise MomoSignupError("This approval isn't waiting for a code.")
         digits = re.sub(r"\D", "", code)
@@ -109,35 +109,35 @@ class MomoSignups:
                 otp_code=f"{row['otp_prefix']}-{digits}")
         except HubtelError as exc:
             raise MomoSignupError("That code didn't work. Check the SMS and try again.") from exc
-        self._apply(row["id"], data)
-        self.store.update_mandate(row["id"], message="Code accepted, finishing approval")
-        return self.public(self.store.mandate(row["id"]))
+        await self._apply(row["id"], data)
+        await self.store.update_mandate(row["id"], message="Code accepted, finishing approval")
+        return self.public(await self.store.mandate(row["id"]))
 
     async def refresh(self, reference: str) -> dict:
         """Asks Hubtel for the latest status (callbacks are only hints)."""
         async with self._lock:
-            row = self.store.mandate_by_reference(reference)
+            row = await self.store.mandate_by_reference(reference)
             if not row:
                 raise MomoSignupError("We couldn't find this approval.")
             if row["status"] == "pending" and self.hubtel:
                 try:
-                    self._apply(row["id"], await self.hubtel.preapproval_status(reference))
+                    await self._apply(row["id"], await self.hubtel.preapproval_status(reference))
                 except HubtelError as exc:
                     log.info("preapproval status %s: %s", reference, exc)
                     if time.time() - row["created_ts"] > 3600:
-                        self.store.update_mandate(row["id"], status="failed", message="No approval received")
-            return self.public(self.store.mandate_by_reference(reference))
+                        await self.store.update_mandate(row["id"], status="failed", message="No approval received")
+            return self.public(await self.store.mandate_by_reference(reference))
 
     async def sweep(self) -> None:
         """Background: settle approvals the customer finished after closing the page."""
-        for row in self.store.pending_mandates(time.time() - 30):
+        for row in await self.store.pending_mandates(time.time() - 30):
             try:
                 await self.refresh(row["reference"])
             except MomoSignupError:
                 pass
 
     async def cancel(self, mandate_id: int) -> str:
-        row = self.store.mandate(mandate_id)
+        row = await self.store.mandate(mandate_id)
         if not row or row["status"] not in ("approved", "pending"):
             raise MomoSignupError("No active approval to remove.")
         note = "Removed"
@@ -146,5 +146,5 @@ class MomoSignups:
                 await self.hubtel.preapproval_cancel(row["phone"])
             except HubtelError as exc:
                 note = f"Removed here; Hubtel didn't confirm the cancellation ({exc})"
-        self.store.update_mandate(mandate_id, status="cancelled", message=note)
+        await self.store.update_mandate(mandate_id, status="cancelled", message=note)
         return note

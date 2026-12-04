@@ -1,8 +1,21 @@
-"""SQLite storage for bulk debit batches.
+"""MongoDB storage for AutoDesk.
+
+Everything lives in one database (DATABASE_NAME, "AutoDesk" unless you change it):
+
+  batches       one document per collection run
+  items         one document per customer in a batch (the charge and its history)
+  cards         saved cards (Paystack authorizations)
+  mandates      MoMo auto-debit approvals (Hubtel Direct Debit)
+  card_signups  customers saving a card through the sign-up link
+  meta          settings, the sign-up link's secret, last webhook time
+  counters      the next number for batches, items, cards and mandates
+  locks         which running copy of the app sends charges (see BulkStore.lead)
+
+Because the database is outside Render, nothing is lost when Render redeploys or restarts the app.
 
 Item statuses
   queued     waiting its turn
-  sending    request going to Paystack right now
+  sending    request going to the provider right now
   prompted   prompt is on the customer's phone; being tracked
   action     card charge waiting for the customer to pass their bank's check (a link)
   paid       money received
@@ -12,121 +25,57 @@ Item statuses
   cancelled  batch was cancelled before this number's turn
 """
 
-import json
+import logging
+import re
 import secrets
-import sqlite3
 import time
 from collections import namedtuple
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
+
 OPEN = ("sending", "prompted", "action")    # a number with one of these never gets another charge
+UNFINISHED = ("queued",) + OPEN
 RETRYABLE = ("failed", "expired")
+FINAL = ("paid", "failed", "expired", "skipped", "cancelled")
 CHARGE_BY_ALIASES = {"card_first": "saved_first", "card_only": "saved_only"}
+AFTER = ReturnDocument.AFTER
+log = logging.getLogger("bulk")
 
 # How one customer in a new collection will be charged
 Plan = namedtuple("Plan", "status method card_id mandate_id message")
-FINAL = ("paid", "failed", "expired", "skipped", "cancelled")
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS batches (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    name        TEXT NOT NULL,
-    status      TEXT NOT NULL,              -- running | paused | done | cancelled
-    created_at  TEXT NOT NULL,
-    finished_at TEXT
-);
-CREATE TABLE IF NOT EXISTS items (
-    id              INTEGER PRIMARY KEY AUTOINCREMENT,
-    batch_id        INTEGER NOT NULL REFERENCES batches(id),
-    line            INTEGER,
-    phone           TEXT NOT NULL,
-    network         TEXT NOT NULL,
-    amount_pesewas  INTEGER NOT NULL,
-    email           TEXT,
-    name            TEXT,
-    status          TEXT NOT NULL,
-    reference       TEXT NOT NULL UNIQUE,
-    prev_reference  TEXT,
-    paid_reference  TEXT,
-    attempt         INTEGER NOT NULL DEFAULT 1,
-    message         TEXT,
-    sent_at         REAL,
-    next_check_at   REAL,
-    done_at         REAL,
-    updated_at      TEXT NOT NULL,
-    UNIQUE (batch_id, phone)                -- the same number can't be in a batch twice
-);
-CREATE INDEX IF NOT EXISTS items_by_status ON items(status, batch_id, id);
-CREATE INDEX IF NOT EXISTS items_by_phone  ON items(phone, status);
-CREATE TABLE IF NOT EXISTS refs (           -- every reference ever sent, for webhooks
-    reference TEXT PRIMARY KEY,
-    item_id   INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
-CREATE TABLE IF NOT EXISTS cards (
-    id                 INTEGER PRIMARY KEY AUTOINCREMENT,
-    phone              TEXT NOT NULL,
-    email              TEXT NOT NULL,          -- must stay the same: Paystack only charges with it
-    name               TEXT,
-    authorization_code TEXT NOT NULL,
-    signature          TEXT,                   -- identifies the physical card
-    card_type          TEXT,
-    last4              TEXT,
-    bank               TEXT,
-    exp_month          TEXT,
-    exp_year           TEXT,
-    source             TEXT NOT NULL,          -- signup | import
-    consent_text       TEXT,
-    consented_at       TEXT,
-    active             INTEGER NOT NULL DEFAULT 1,
-    created_at         TEXT NOT NULL,
-    updated_at         TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS cards_by_phone ON cards(phone, active);
-CREATE TABLE IF NOT EXISTS mandates (       -- MoMo auto-debit approvals (Hubtel Direct Debit)
-    id                INTEGER PRIMARY KEY AUTOINCREMENT,
-    phone             TEXT NOT NULL,
-    network           TEXT NOT NULL,
-    name              TEXT,
-    provider          TEXT NOT NULL DEFAULT 'hubtel',
-    status            TEXT NOT NULL,           -- pending | approved | failed | cancelled
-    reference         TEXT NOT NULL UNIQUE,    -- clientReferenceId sent to Hubtel
-    preapproval_id    TEXT,
-    verification_type TEXT,                    -- USSD | OTP
-    otp_prefix        TEXT,
-    message           TEXT,
-    consent_text      TEXT,
-    ip                TEXT,
-    created_at        TEXT NOT NULL,
-    created_ts        REAL NOT NULL,
-    updated_at        TEXT NOT NULL,
-    approved_at       TEXT
-);
-CREATE INDEX IF NOT EXISTS mandates_by_phone ON mandates(phone, status);
-CREATE TABLE IF NOT EXISTS card_signups (
-    reference    TEXT PRIMARY KEY,
-    phone        TEXT NOT NULL,
-    email        TEXT NOT NULL,
-    name         TEXT,
-    consent_text TEXT,
-    status       TEXT NOT NULL,                -- started | saved | failed
-    message      TEXT,
-    refunded     INTEGER NOT NULL DEFAULT 0,
-    created_at   TEXT NOT NULL,
-    updated_at   TEXT NOT NULL
-);
-"""
 
-ITEM_COLUMNS_ADDED_LATER = {
-    "method": "TEXT NOT NULL DEFAULT 'momo'",   # momo (PIN prompt) | card | mandate (MoMo auto-debit)
-    "card_id": "INTEGER",
-    "auth_url": "TEXT",
-    "mandate_id": "INTEGER",
-    "provider": "TEXT",                         # paystack | hubtel: who handled the current attempt
-    "prev_provider": "TEXT",                    # who handled the previous attempt (for safe retries)
-    "hint": "TEXT",                             # unverified news from a provider callback
-}
+class Row(dict):
+    """A stored record. A field that isn't there reads as None, like an empty column."""
+
+    def __missing__(self, key):
+        return None
+
+
+def _row(doc) -> Row | None:
+    if doc is None:
+        return None
+    row = Row(doc)
+    row["id"] = doc["_id"]
+    return row
+
+
+async def _rows(cursor) -> list[Row]:
+    return [_row(d) for d in await cursor.to_list(None)]
+
+
+def _search(fields: tuple, query: str) -> dict:
+    """Case-insensitive 'contains' search over several fields (the text is matched literally)."""
+    pattern = {"$regex": re.escape(query.strip()), "$options": "i"}
+    return {"$or": [{f: pattern} for f in fields]}
+
+
+def _chunks(values: list, size: int = 500):
+    for start in range(0, len(values), size):
+        yield values[start:start + size]
 
 
 def new_reference(batch_id: int, line: int, attempt: int) -> str:
@@ -135,44 +84,78 @@ def new_reference(batch_id: int, line: int, attempt: int) -> str:
 
 
 class BulkStore:
-    def __init__(self, path: str, tz: ZoneInfo):
+    def __init__(self, db, tz: ZoneInfo):
+        self.db = db
         self.tz = tz
-        self.db = sqlite3.connect(path, check_same_thread=False)
-        self.db.row_factory = sqlite3.Row
-        self.db.execute("PRAGMA journal_mode=WAL")
-        self.db.executescript(SCHEMA)
-        existing = {r["name"] for r in self.db.execute("PRAGMA table_info(items)")}
-        for column, kind in ITEM_COLUMNS_ADDED_LATER.items():
-            if column not in existing:
-                self.db.execute(f"ALTER TABLE items ADD COLUMN {column} {kind}")
-        self.db.commit()
+        self._batches = db["batches"]
+        self._items = db["items"]
+        self._cards = db["cards"]
+        self._mandates = db["mandates"]
+        self._signups = db["card_signups"]
+        self._meta = db["meta"]
+        self._counters = db["counters"]
+        self._locks = db["locks"]
+
+    async def init(self) -> None:
+        """Checks the connection and creates the indexes (safe to run on every start)."""
+        await self.db.command("ping")
+        await self._items.create_index([("batch_id", 1), ("phone", 1)], unique=True)  # once per batch
+        await self._items.create_index([("status", 1), ("batch_id", 1), ("_id", 1)])
+        await self._items.create_index([("phone", 1), ("status", 1)])
+        await self._items.create_index([("status", 1), ("next_check_at", 1)])
+        await self._items.create_index([("status", 1), ("done_at", 1)])
+        await self._items.create_index("refs")             # every reference ever sent, for webhooks
+        await self._cards.create_index([("phone", 1), ("active", 1)])
+        await self._mandates.create_index([("phone", 1), ("status", 1)])
+        await self._mandates.create_index("reference", unique=True)
+        await self._mandates.create_index("created_ts")
 
     def _now_text(self) -> str:
         return datetime.now(self.tz).isoformat(timespec="seconds")
 
+    async def _next_ids(self, name: str, count: int = 1) -> int:
+        """Reserves `count` new numbers for `name` and returns the first."""
+        doc = await self._counters.find_one_and_update(
+            {"_id": name}, {"$inc": {"seq": count}}, upsert=True, return_document=AFTER)
+        return doc["seq"] - count + 1
+
+    # which copy of the app sends charges --------------------------------------------------
+    async def lead(self, name: str, owner: str, ttl_s: float) -> bool:
+        """Takes or renews a short lease. During a deploy Render runs the old and new app side by
+        side for a moment; only the lease holder sends charges, so nobody is charged twice."""
+        now = time.time()
+        try:
+            await self._locks.find_one_and_update(
+                {"_id": name, "$or": [{"owner": owner}, {"until": {"$lt": now}}]},
+                {"$set": {"owner": owner, "until": now + ttl_s}}, upsert=True, return_document=AFTER)
+            return True
+        except DuplicateKeyError:
+            return False                 # someone else holds it and it hasn't run out
+
+    async def release(self, name: str, owner: str) -> None:
+        await self._locks.delete_one({"_id": name, "owner": owner})
+
     # batches -----------------------------------------------------------------------------
-    def recently_paid(self, phones: list[str], hours: float) -> dict:
+    async def recently_paid(self, phones: list[str], hours: float) -> dict:
         """phone -> batch id, for numbers paid within the last `hours` (any batch)."""
         if hours <= 0 or not phones:
             return {}
         since = time.time() - hours * 3600
         found = {}
-        for start in range(0, len(phones), 500):
-            chunk = phones[start:start + 500]
-            rows = self.db.execute(
-                f"SELECT phone, batch_id FROM items WHERE status = 'paid' AND done_at >= ? "
-                f"AND phone IN ({','.join('?' * len(chunk))})", (since, *chunk)).fetchall()
-            found.update({r["phone"]: r["batch_id"] for r in rows})
+        for chunk in _chunks(phones):
+            cursor = self._items.find({"status": "paid", "done_at": {"$gte": since}, "phone": {"$in": chunk}},
+                                      {"phone": 1, "batch_id": 1})
+            found.update({d["phone"]: d["batch_id"] for d in await cursor.to_list(None)})
         return found
 
-    def plan(self, rows: list, skip_paid_hours: float, charge_by: str, use_mandates: bool = False) -> list:
+    async def plan(self, rows: list, skip_paid_hours: float, charge_by: str, use_mandates: bool = False) -> list:
         """How each row will be charged. charge_by: momo | saved_first | saved_only.
         Saved payments are a card (Paystack) first, then a MoMo auto-debit approval (Hubtel)."""
         charge_by = CHARGE_BY_ALIASES.get(charge_by, charge_by)
         phones = [r.phone for r in rows]
-        recent = self.recently_paid(phones, skip_paid_hours)
-        cards = self.active_cards_for(phones) if charge_by != "momo" else {}
-        mandates = self.approved_mandates_for(phones) if charge_by != "momo" and use_mandates else {}
+        recent = await self.recently_paid(phones, skip_paid_hours)
+        cards = await self.active_cards_for(phones) if charge_by != "momo" else {}
+        mandates = await self.approved_mandates_for(phones) if charge_by != "momo" and use_mandates else {}
         plan = []
         for r in rows:
             if r.phone in recent:
@@ -187,368 +170,381 @@ class BulkStore:
                 plan.append(Plan("queued", "momo", None, None, None))
         return plan
 
-    def create_batch(self, name: str, rows: list, skip_paid_hours: float, start: bool,
-                     charge_by: str = "momo", use_mandates: bool = False) -> int:
-        plan = self.plan(rows, skip_paid_hours, charge_by, use_mandates)
+    async def create_batch(self, name: str, rows: list, skip_paid_hours: float, start: bool,
+                           charge_by: str = "momo", use_mandates: bool = False) -> int:
+        plan = await self.plan(rows, skip_paid_hours, charge_by, use_mandates)
         now = self._now_text()
-        with self.db:
-            cur = self.db.execute("INSERT INTO batches(name, status, created_at) VALUES (?,?,?)",
-                                  (name, "running" if start else "paused", now))
-            batch_id = cur.lastrowid
-            for r, pl in zip(rows, plan):
-                reference = new_reference(batch_id, r.line, 1)
-                cur = self.db.execute(
-                    "INSERT INTO items(batch_id, line, phone, network, amount_pesewas, email, name, "
-                    "status, reference, message, method, card_id, mandate_id, updated_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                    (batch_id, r.line, r.phone, r.network, r.amount_pesewas, r.email, r.name,
-                     pl.status, reference, pl.message, pl.method, pl.card_id, pl.mandate_id, now))
-                self.db.execute("INSERT INTO refs(reference, item_id) VALUES (?,?)",
-                                (reference, cur.lastrowid))
+        batch_id = await self._next_ids("batches")
+        # The batch stays 'creating' (never charged, not listed) until every customer is saved.
+        await self._batches.insert_one({"_id": batch_id, "name": name, "status": "creating",
+                                        "created_at": now, "finished_at": None})
+        first = await self._next_ids("items", len(rows)) if rows else 0
+        docs = []
+        for offset, (r, pl) in enumerate(zip(rows, plan)):
+            reference = new_reference(batch_id, r.line, 1)
+            docs.append({
+                "_id": first + offset, "batch_id": batch_id, "line": r.line, "phone": r.phone,
+                "network": r.network, "amount_pesewas": r.amount_pesewas, "email": r.email, "name": r.name,
+                "status": pl.status, "reference": reference, "refs": [reference], "prev_reference": None,
+                "paid_reference": None, "attempt": 1, "message": pl.message, "sent_at": None,
+                "next_check_at": None, "done_at": None, "updated_at": now, "method": pl.method,
+                "card_id": pl.card_id, "auth_url": None, "mandate_id": pl.mandate_id, "provider": None,
+                "prev_provider": None, "hint": None, "late_checks": 0,
+            })
+        for chunk in _chunks(docs, 1000):
+            await self._items.insert_many(chunk)
+        await self._batches.update_one({"_id": batch_id}, {"$set": {"status": "running" if start else "paused"}})
         return batch_id
 
-    def set_batch_status(self, batch_id: int, status: str) -> bool:
-        finished = self._now_text() if status in ("done", "cancelled") else None
-        with self.db:
-            cur = self.db.execute(
-                "UPDATE batches SET status = ?, finished_at = COALESCE(?, finished_at) "
-                "WHERE id = ? AND status NOT IN ('cancelled')", (status, finished, batch_id))
-            if status == "cancelled":
-                self.db.execute(
-                    "UPDATE items SET status = 'cancelled', message = 'Batch cancelled', updated_at = ? "
-                    "WHERE batch_id = ? AND status = 'queued'", (self._now_text(), batch_id))
-        return cur.rowcount > 0
+    async def set_batch_status(self, batch_id: int, status: str) -> bool:
+        now = self._now_text()
+        fields = {"status": status}
+        if status in ("done", "cancelled"):
+            fields["finished_at"] = now
+        result = await self._batches.update_one(
+            {"_id": batch_id, "status": {"$nin": ["cancelled", "creating"]}}, {"$set": fields})
+        if status == "cancelled":
+            await self._items.update_many({"batch_id": batch_id, "status": "queued"},
+                                          {"$set": {"status": "cancelled", "message": "Batch cancelled",
+                                                    "updated_at": now}})
+        return result.matched_count > 0
 
-    def batch(self, batch_id: int) -> sqlite3.Row | None:
-        return self.db.execute("SELECT * FROM batches WHERE id = ?", (batch_id,)).fetchone()
+    async def batch(self, batch_id: int) -> Row | None:
+        return _row(await self._batches.find_one({"_id": batch_id, "status": {"$ne": "creating"}}))
 
-    def batch_summaries(self, batch_id: int | None = None) -> list[dict]:
-        where = "WHERE b.id = ?" if batch_id else ""
-        params = (batch_id,) if batch_id else ()
-        batches = self.db.execute(
-            f"SELECT b.* FROM batches b {where} ORDER BY b.id DESC LIMIT 100", params).fetchall()
+    async def batch_summaries(self, batch_id: int | None = None) -> list[dict]:
+        where = {"_id": batch_id} if batch_id else {"status": {"$ne": "creating"}}
+        batches = await self._batches.find(where).sort("_id", -1).limit(100).to_list(None)
+        ids = [b["_id"] for b in batches]
+        counts: dict = {i: {} for i in ids}
+        if ids:
+            cursor = await self._items.aggregate([
+                {"$match": {"batch_id": {"$in": ids}}},
+                {"$group": {"_id": {"batch": "$batch_id", "status": "$status"},
+                            "n": {"$sum": 1}, "amount": {"$sum": "$amount_pesewas"}}},
+            ])
+            for g in await cursor.to_list(None):
+                counts[g["_id"]["batch"]][g["_id"]["status"]] = (g["n"], g["amount"] or 0)
         out = []
         for b in batches:
-            counts = {r["status"]: (r["n"], r["amount"]) for r in self.db.execute(
-                "SELECT status, COUNT(*) n, SUM(amount_pesewas) amount FROM items "
-                "WHERE batch_id = ? GROUP BY status", (b["id"],))}
-            total = sum(n for n, _ in counts.values())
+            c = counts[b["_id"]]
             out.append({
-                "id": b["id"], "name": b["name"], "status": b["status"],
-                "created_at": b["created_at"], "finished_at": b["finished_at"],
-                "total": total,
-                "total_pesewas": sum(a or 0 for _, a in counts.values()),
-                "counts": {s: n for s, (n, _) in counts.items()},
-                "paid_pesewas": (counts.get("paid", (0, 0))[1] or 0),
-                "done": sum(n for s, (n, _) in counts.items() if s in FINAL),
+                "id": b["_id"], "name": b["name"], "status": b["status"],
+                "created_at": b["created_at"], "finished_at": b.get("finished_at"),
+                "total": sum(n for n, _ in c.values()),
+                "total_pesewas": sum(a for _, a in c.values()),
+                "counts": {s: n for s, (n, _) in c.items()},
+                "paid_pesewas": c.get("paid", (0, 0))[1],
+                "done": sum(n for s, (n, _) in c.items() if s in FINAL),
             })
         return out
 
-    def close_finished_batches(self) -> None:
-        with self.db:
-            self.db.execute(
-                "UPDATE batches SET status = 'done', finished_at = ? WHERE status = 'running' "
-                "AND NOT EXISTS (SELECT 1 FROM items i WHERE i.batch_id = batches.id "
-                "AND i.status IN ('queued', 'sending', 'prompted', 'action'))", (self._now_text(),))
+    async def close_finished_batches(self) -> None:
+        running = await self._batches.find({"status": "running"}, {"_id": 1}).to_list(None)
+        for b in running:
+            busy = await self._items.find_one({"batch_id": b["_id"], "status": {"$in": list(UNFINISHED)}},
+                                              {"_id": 1})
+            if busy is None:
+                await self._batches.update_one({"_id": b["_id"], "status": "running"},
+                                               {"$set": {"status": "done", "finished_at": self._now_text()}})
 
-    def retry_batch(self, batch_id: int) -> int:
+    async def retry_batch(self, batch_id: int) -> int:
         """Re-queues failed/expired numbers with a fresh reference. Paid numbers are never touched."""
-        rows = self.db.execute(
-            "SELECT id, line, attempt, reference FROM items WHERE batch_id = ? AND status IN (?, ?)",
-            (batch_id, *RETRYABLE)).fetchall()
+        rows = await self._items.find({"batch_id": batch_id, "status": {"$in": list(RETRYABLE)}}).to_list(None)
         now = self._now_text()
-        with self.db:
-            for r in rows:
-                attempt = r["attempt"] + 1
-                reference = new_reference(batch_id, r["line"], attempt)
-                self.db.execute(
-                    "UPDATE items SET status = 'queued', attempt = ?, prev_reference = ?, reference = ?, "
-                    "prev_provider = provider, provider = NULL, hint = NULL, "
-                    "message = 'Retry queued', sent_at = NULL, next_check_at = NULL, auth_url = NULL, "
-                    "updated_at = ? "
-                    "WHERE id = ?", (attempt, r["reference"], reference, now, r["id"]))
-                self.db.execute("INSERT INTO refs(reference, item_id) VALUES (?,?)", (reference, r["id"]))
-            if rows:
-                self.db.execute("UPDATE batches SET status = 'running', finished_at = NULL "
-                                "WHERE id = ? AND status != 'cancelled'", (batch_id,))
-        return len(rows)
+        count = 0
+        for r in rows:
+            attempt = r["attempt"] + 1
+            reference = new_reference(batch_id, r["line"], attempt)
+            result = await self._items.update_one(
+                {"_id": r["_id"], "status": {"$in": list(RETRYABLE)}},
+                {"$set": {"status": "queued", "attempt": attempt, "prev_reference": r["reference"],
+                          "reference": reference, "prev_provider": r.get("provider"), "provider": None,
+                          "hint": None, "message": "Retry queued", "sent_at": None, "next_check_at": None,
+                          "auth_url": None, "done_at": None, "late_checks": 0, "updated_at": now},
+                 "$push": {"refs": reference}})
+            count += result.modified_count
+        if count:
+            await self._batches.update_one({"_id": batch_id, "status": {"$nin": ["cancelled", "creating"]}},
+                                           {"$set": {"status": "running", "finished_at": None}})
+        return count
 
     # items -------------------------------------------------------------------------------
-    def item(self, item_id: int) -> sqlite3.Row | None:
-        return self.db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()
+    async def item(self, item_id: int) -> Row | None:
+        return _row(await self._items.find_one({"_id": item_id}))
 
-    def item_by_reference(self, reference: str) -> sqlite3.Row | None:
-        return self.db.execute(
-            "SELECT i.* FROM refs r JOIN items i ON i.id = r.item_id WHERE r.reference = ?",
-            (reference,)).fetchone()
+    async def item_by_reference(self, reference: str) -> Row | None:
+        if not reference:
+            return None
+        return _row(await self._items.find_one({"refs": reference}))
 
-    def items(self, batch_id: int, status: str | None, query: str | None,
-              page: int, per_page: int = 100) -> tuple[list[sqlite3.Row], int]:
-        where, params = ["batch_id = ?"], [batch_id]
+    async def items(self, batch_id: int, status: str | None, query: str | None,
+                    page: int, per_page: int = 100) -> tuple[list[Row], int]:
+        where: dict = {"batch_id": batch_id}
         if status == "open":
-            where.append("status IN ('sending', 'prompted', 'action')")
+            where["status"] = {"$in": list(OPEN)}
         elif status == "problem":
-            where.append("status IN ('failed', 'expired')")
+            where["status"] = {"$in": list(RETRYABLE)}
         elif status:
-            where.append("status = ?")
-            params.append(status)
-        if query:
-            where.append("(phone LIKE ? OR name LIKE ? OR reference LIKE ?)")
-            like = f"%{query.strip()}%"
-            params += [like, like, like]
-        clause = " AND ".join(where)
-        total = self.db.execute(f"SELECT COUNT(*) FROM items WHERE {clause}", params).fetchone()[0]
-        rows = self.db.execute(
-            f"SELECT * FROM items WHERE {clause} ORDER BY id LIMIT ? OFFSET ?",
-            (*params, per_page, max(page - 1, 0) * per_page)).fetchall()
-        return rows, total
+            where["status"] = status
+        if query and query.strip():
+            where.update(_search(("phone", "name", "reference"), query))
+        total = await self._items.count_documents(where)
+        cursor = self._items.find(where).sort("_id", 1).skip(max(page - 1, 0) * per_page).limit(per_page)
+        return await _rows(cursor), total
 
-    def all_items(self, batch_id: int) -> list[sqlite3.Row]:
-        return self.db.execute("SELECT * FROM items WHERE batch_id = ? ORDER BY id", (batch_id,)).fetchall()
+    async def all_items(self, batch_id: int) -> list[Row]:
+        return await _rows(self._items.find({"batch_id": batch_id}).sort("_id", 1))
 
-    def open_count(self) -> int:
-        return self.db.execute(
-            "SELECT COUNT(*) FROM items WHERE status IN ('sending', 'prompted')").fetchone()[0]
+    async def open_count(self) -> int:
+        return await self._items.count_documents({"status": {"$in": ["sending", "prompted"]}})
 
-    def next_queued(self) -> sqlite3.Row | None:
-        """Next number to charge, skipping any number that already has an open prompt anywhere."""
-        return self.db.execute(
-            "SELECT i.* FROM items i JOIN batches b ON b.id = i.batch_id "
-            "WHERE b.status = 'running' AND i.status = 'queued' "
-            "AND NOT EXISTS (SELECT 1 FROM items o WHERE o.phone = i.phone "
-            "                AND o.status IN ('sending', 'prompted', 'action')) "
-            "ORDER BY i.batch_id, i.id LIMIT 1").fetchone()
+    async def next_queued(self) -> Row | None:
+        """Next number to charge, skipping any number that already has an open charge anywhere."""
+        running = [b["_id"] for b in await self._batches.find({"status": "running"}, {"_id": 1}).to_list(None)]
+        if not running:
+            return None
+        busy = await self._items.distinct("phone", {"status": {"$in": list(OPEN)}})
+        return _row(await self._items.find_one(
+            {"batch_id": {"$in": running}, "status": "queued", "phone": {"$nin": busy}},
+            sort=[("batch_id", 1), ("_id", 1)]))
 
-    def items_in(self, status: str) -> list[sqlite3.Row]:
-        return self.db.execute("SELECT * FROM items WHERE status = ?", (status,)).fetchall()
+    async def items_in(self, status: str) -> list[Row]:
+        return await _rows(self._items.find({"status": status}))
 
-    def due_checks(self, now: float, limit: int) -> list[sqlite3.Row]:
-        return self.db.execute(
-            "SELECT * FROM items WHERE status IN ('prompted', 'action') AND next_check_at <= ? "
-            "ORDER BY next_check_at LIMIT ?", (now, limit)).fetchall()
+    async def due_checks(self, now: float, limit: int) -> list[Row]:
+        return await _rows(self._items.find({"status": {"$in": ["prompted", "action"]},
+                                             "next_check_at": {"$lte": now}}).sort("next_check_at", 1).limit(limit))
 
-    def _update(self, item_id: int, **fields) -> None:
+    async def _update(self, item_id: int, **fields) -> Row | None:
         fields["updated_at"] = self._now_text()
-        cols = ", ".join(f"{k} = ?" for k in fields)
-        with self.db:
-            self.db.execute(f"UPDATE items SET {cols} WHERE id = ?", (*fields.values(), item_id))
+        return _row(await self._items.find_one_and_update({"_id": item_id}, {"$set": fields}, return_document=AFTER))
 
-    def mark_sending(self, item_id: int, now: float, provider: str = "paystack") -> None:
-        self._update(item_id, status="sending", sent_at=now, message=None, provider=provider, hint=None)
+    async def mark_sending(self, item_id: int, now: float, provider: str = "paystack") -> bool:
+        """Claims a queued item for sending. False if it isn't queued any more (then don't send)."""
+        row = _row(await self._items.find_one_and_update(
+            {"_id": item_id, "status": "queued"},
+            {"$set": {"status": "sending", "sent_at": now, "message": None, "provider": provider, "hint": None,
+                      "updated_at": self._now_text()}}, return_document=AFTER))
+        if row is None:
+            log.warning("item %s not sent: it is no longer waiting in the queue", item_id)
+            return False
+        log.info("charge %s sent via %s (%s, %s)", row["reference"], provider, row["method"], row["network"])
+        return True
 
-    def set_hint(self, item_id: int, hint: str, next_check_at: float) -> None:
+    async def late_due(self, now: float, after: tuple, limit: int) -> list[Row]:
+        return await _rows(self._items.find({
+            "status": "expired", "sent_at": {"$ne": None},
+            "$or": [{"late_checks": 0, "done_at": {"$lte": now - after[0]}},
+                    {"late_checks": 1, "done_at": {"$lte": now - after[1]}}],
+        }).sort("done_at", 1).limit(limit))
+
+    async def bump_late_check(self, item_id: int) -> None:
+        await self._items.update_one({"_id": item_id}, {"$inc": {"late_checks": 1}})
+
+    async def set_hint(self, item_id: int, hint: str, next_check_at: float) -> None:
         """Records unverified callback news and asks the queue to check the item right away."""
-        with self.db:
-            self.db.execute("UPDATE items SET hint = ?, next_check_at = ? WHERE id = ? AND status IN ('prompted', 'sending')",
-                            (hint, next_check_at, item_id))
+        await self._items.update_one({"_id": item_id, "status": {"$in": ["prompted", "sending"]}},
+                                     {"$set": {"hint": hint, "next_check_at": next_check_at}})
 
-    def mark_prompted(self, item_id: int, message: str, next_check_at: float) -> None:
-        self._update(item_id, status="prompted", message=message, next_check_at=next_check_at)
+    async def mark_prompted(self, item_id: int, message: str, next_check_at: float) -> None:
+        await self._update(item_id, status="prompted", message=message, next_check_at=next_check_at)
 
-    def mark_action(self, item_id: int, auth_url: str | None, message: str, next_check_at: float) -> None:
+    async def mark_action(self, item_id: int, auth_url: str | None, message: str, next_check_at: float) -> None:
         fields = {"status": "action", "message": message, "next_check_at": next_check_at}
         if auth_url:
             fields["auth_url"] = auth_url
-        self._update(item_id, **fields)
+        await self._update(item_id, **fields)
 
-    def requeue(self, item_id: int, message: str) -> None:
-        self._update(item_id, status="queued", message=message, sent_at=None, next_check_at=None)
+    async def requeue(self, item_id: int, message: str) -> None:
+        await self._update(item_id, status="queued", message=message, sent_at=None, next_check_at=None)
 
-    def finish(self, item_id: int, status: str, message: str) -> None:
-        self._update(item_id, status=status, message=message, done_at=time.time())
+    async def finish(self, item_id: int, status: str, message: str) -> None:
+        row = await self._update(item_id, status=status, message=message, done_at=time.time())
+        if row:
+            log.info("charge %s %s via %s: %s", row["reference"], status, row["provider"] or "-", message)
 
-    def mark_paid(self, item_id: int, reference: str, message: str) -> str:
+    async def mark_paid(self, item_id: int, reference: str, message: str) -> str:
         """Records a payment. Returns 'paid', 'already' (same reference again) or 'double'."""
-        item = self.item(item_id)
-        if item["status"] == "paid":
-            if item["paid_reference"] == reference:
-                return "already"
-            self._update(item_id, message=(f"⚠ Paid twice ({item['paid_reference']} and {reference}). "
-                                           "Refund one in your Paystack dashboard."))
-            return "double"
-        self._update(item_id, status="paid", paid_reference=reference, message=message,
-                     done_at=time.time())
-        return "paid"
+        row = _row(await self._items.find_one_and_update(
+            {"_id": item_id, "status": {"$ne": "paid"}},
+            {"$set": {"status": "paid", "paid_reference": reference, "message": message, "done_at": time.time(),
+                      "updated_at": self._now_text()}}, return_document=AFTER))
+        if row:
+            log.info("charge %s paid via %s: %s", reference, row["provider"] or "-", message)
+            return "paid"
+        item = await self.item(item_id)
+        if item is None:
+            return "not ours"
+        if item["paid_reference"] == reference:
+            return "already"
+        await self._update(item_id, message=(f"⚠ Paid twice ({item['paid_reference']} and {reference}). "
+                                             "Refund one in your Paystack dashboard."))
+        return "double"
 
     # saved cards -------------------------------------------------------------------------
-    def save_card(self, phone: str, email: str, name: str, auth: dict, source: str,
-                  consent_text: str | None, consented_at: str | None) -> int:
+    async def save_card(self, phone: str, email: str, name: str, auth: dict, source: str,
+                        consent_text: str | None, consented_at: str | None) -> int:
         """Stores a reusable card for a number. A number has one active card; a new one replaces it."""
         now = self._now_text()
         signature = auth.get("signature")
-        with self.db:
-            same = None
-            if signature:
-                same = self.db.execute(
-                    "SELECT id FROM cards WHERE phone = ? AND signature = ? AND active = 1",
-                    (phone, signature)).fetchone()
-            if same:   # same physical card saved again: refresh its details
-                self.db.execute(
-                    "UPDATE cards SET email = ?, name = COALESCE(NULLIF(?, ''), name), "
-                    "authorization_code = ?, exp_month = ?, exp_year = ?, consent_text = COALESCE(?, consent_text), "
-                    "consented_at = COALESCE(?, consented_at), updated_at = ? WHERE id = ?",
-                    (email, name, auth["authorization_code"], auth.get("exp_month"), auth.get("exp_year"),
-                     consent_text, consented_at, now, same["id"]))
-                return same["id"]
-            self.db.execute("UPDATE cards SET active = 0, updated_at = ? WHERE phone = ? AND active = 1",
-                            (now, phone))
-            cur = self.db.execute(
-                "INSERT INTO cards(phone, email, name, authorization_code, signature, card_type, last4, "
-                "bank, exp_month, exp_year, source, consent_text, consented_at, created_at, updated_at) "
-                "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                (phone, email, name, auth["authorization_code"], signature,
-                 (auth.get("card_type") or "").strip() or None, auth.get("last4"), auth.get("bank"),
-                 auth.get("exp_month"), auth.get("exp_year"), source, consent_text, consented_at, now, now))
-            return cur.lastrowid
+        same = None
+        if signature:
+            same = await self._cards.find_one({"phone": phone, "signature": signature, "active": 1})
+        if same:   # same physical card saved again: refresh its details
+            fields = {"email": email, "authorization_code": auth["authorization_code"],
+                      "exp_month": auth.get("exp_month"), "exp_year": auth.get("exp_year"), "updated_at": now}
+            if name:
+                fields["name"] = name
+            if consent_text is not None:
+                fields["consent_text"] = consent_text
+            if consented_at is not None:
+                fields["consented_at"] = consented_at
+            await self._cards.update_one({"_id": same["_id"]}, {"$set": fields})
+            return same["_id"]
+        await self._cards.update_many({"phone": phone, "active": 1}, {"$set": {"active": 0, "updated_at": now}})
+        card_id = await self._next_ids("cards")
+        await self._cards.insert_one({
+            "_id": card_id, "phone": phone, "email": email, "name": name,
+            "authorization_code": auth["authorization_code"], "signature": signature,
+            "card_type": (auth.get("card_type") or "").strip() or None, "last4": auth.get("last4"),
+            "bank": auth.get("bank"), "exp_month": auth.get("exp_month"), "exp_year": auth.get("exp_year"),
+            "source": source, "consent_text": consent_text, "consented_at": consented_at, "active": 1,
+            "created_at": now, "updated_at": now})
+        return card_id
 
-    def card(self, card_id: int) -> sqlite3.Row | None:
-        return self.db.execute("SELECT * FROM cards WHERE id = ?", (card_id,)).fetchone()
+    async def card(self, card_id: int) -> Row | None:
+        return _row(await self._cards.find_one({"_id": card_id}))
 
-    def active_card(self, phone: str) -> sqlite3.Row | None:
-        return self.db.execute("SELECT * FROM cards WHERE phone = ? AND active = 1 "
-                               "ORDER BY id DESC LIMIT 1", (phone,)).fetchone()
+    async def active_card(self, phone: str) -> Row | None:
+        return _row(await self._cards.find_one({"phone": phone, "active": 1}, sort=[("_id", -1)]))
 
-    def active_cards_for(self, phones: list[str]) -> dict:
+    async def active_cards_for(self, phones: list[str]) -> dict:
         found = {}
-        for start in range(0, len(phones), 500):
-            chunk = phones[start:start + 500]
-            for r in self.db.execute(
-                    f"SELECT * FROM cards WHERE active = 1 AND phone IN ({','.join('?' * len(chunk))}) "
-                    f"ORDER BY id", chunk):
+        for chunk in _chunks(phones):
+            for r in await _rows(self._cards.find({"active": 1, "phone": {"$in": chunk}}).sort("_id", 1)):
                 found[r["phone"]] = r
         return found
 
-    def card_for_item(self, item) -> sqlite3.Row | None:
+    async def card_for_item(self, item) -> Row | None:
         """The card planned for this item, or the number's current card if it was replaced."""
-        card = self.card(item["card_id"]) if item["card_id"] else None
+        card = await self.card(item["card_id"]) if item["card_id"] else None
         if card and card["active"]:
             return card
-        return self.active_card(item["phone"])
+        return await self.active_card(item["phone"])
 
-    def cards(self, query: str | None, page: int, per_page: int = 100) -> tuple[list, int]:
-        where, params = "active = 1", []
-        if query:
-            where += " AND (phone LIKE ? OR name LIKE ? OR email LIKE ? OR last4 LIKE ?)"
-            like = f"%{query.strip()}%"
-            params = [like] * 4
-        total = self.db.execute(f"SELECT COUNT(*) FROM cards WHERE {where}", params).fetchone()[0]
-        rows = self.db.execute(f"SELECT * FROM cards WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?",
-                               (*params, per_page, max(page - 1, 0) * per_page)).fetchall()
-        return rows, total
+    async def cards(self, query: str | None, page: int, per_page: int = 100) -> tuple[list, int]:
+        where: dict = {"active": 1}
+        if query and query.strip():
+            where.update(_search(("phone", "name", "email", "last4"), query))
+        total = await self._cards.count_documents(where)
+        cursor = self._cards.find(where).sort("_id", -1).skip(max(page - 1, 0) * per_page).limit(per_page)
+        return await _rows(cursor), total
 
-    def remove_card(self, card_id: int) -> bool:
-        with self.db:
-            cur = self.db.execute("UPDATE cards SET active = 0, updated_at = ? WHERE id = ? AND active = 1",
-                                  (self._now_text(), card_id))
-        return cur.rowcount > 0
+    async def remove_card(self, card_id: int) -> bool:
+        result = await self._cards.update_one({"_id": card_id, "active": 1},
+                                              {"$set": {"active": 0, "updated_at": self._now_text()}})
+        return result.modified_count > 0
 
     # MoMo auto-debit approvals -----------------------------------------------------------
-    def create_mandate(self, phone: str, network: str, name: str, reference: str, consent_text: str,
-                       ip: str) -> int:
+    async def create_mandate(self, phone: str, network: str, name: str, reference: str, consent_text: str,
+                             ip: str) -> int:
         now = self._now_text()
-        with self.db:
-            cur = self.db.execute(
-                "INSERT INTO mandates(phone, network, name, status, reference, consent_text, ip, created_at, "
-                "created_ts, updated_at) VALUES (?,?,?,'pending',?,?,?,?,?,?)",
-                (phone, network, name, reference, consent_text, ip, now, time.time(), now))
-        return cur.lastrowid
+        mandate_id = await self._next_ids("mandates")
+        await self._mandates.insert_one({
+            "_id": mandate_id, "phone": phone, "network": network, "name": name, "provider": "hubtel",
+            "status": "pending", "reference": reference, "preapproval_id": None, "verification_type": None,
+            "otp_prefix": None, "message": None, "consent_text": consent_text, "ip": ip, "created_at": now,
+            "created_ts": time.time(), "updated_at": now, "approved_at": None})
+        return mandate_id
 
-    def mandate(self, mandate_id: int) -> sqlite3.Row | None:
-        return self.db.execute("SELECT * FROM mandates WHERE id = ?", (mandate_id,)).fetchone()
+    async def mandate(self, mandate_id: int) -> Row | None:
+        return _row(await self._mandates.find_one({"_id": mandate_id}))
 
-    def mandate_by_reference(self, reference: str) -> sqlite3.Row | None:
-        return self.db.execute("SELECT * FROM mandates WHERE reference = ?", (reference,)).fetchone()
+    async def mandate_by_reference(self, reference: str) -> Row | None:
+        if not reference:
+            return None
+        return _row(await self._mandates.find_one({"reference": reference}))
 
-    def update_mandate(self, mandate_id: int, **fields) -> None:
+    async def update_mandate(self, mandate_id: int, **fields) -> None:
         fields["updated_at"] = self._now_text()
         if fields.get("status") == "approved":
             fields.setdefault("approved_at", fields["updated_at"])
-        cols = ", ".join(f"{k} = ?" for k in fields)
-        with self.db:
-            if fields.get("status") == "approved":   # one approved mandate per number: the newest wins
-                row = self.mandate(mandate_id)
-                self.db.execute("UPDATE mandates SET status = 'cancelled', message = 'Replaced by a newer approval', "
-                                "updated_at = ? WHERE phone = ? AND status = 'approved' AND id != ?",
-                                (fields["updated_at"], row["phone"], mandate_id))
-            self.db.execute(f"UPDATE mandates SET {cols} WHERE id = ?", (*fields.values(), mandate_id))
+            row = await self.mandate(mandate_id)
+            if row:   # one approved mandate per number: the newest wins
+                await self._mandates.update_many(
+                    {"phone": row["phone"], "status": "approved", "_id": {"$ne": mandate_id}},
+                    {"$set": {"status": "cancelled", "message": "Replaced by a newer approval",
+                              "updated_at": fields["updated_at"]}})
+        await self._mandates.update_one({"_id": mandate_id}, {"$set": fields})
 
-    def approved_mandate(self, phone: str) -> sqlite3.Row | None:
-        return self.db.execute("SELECT * FROM mandates WHERE phone = ? AND status = 'approved' "
-                               "ORDER BY id DESC LIMIT 1", (phone,)).fetchone()
+    async def approved_mandate(self, phone: str) -> Row | None:
+        return _row(await self._mandates.find_one({"phone": phone, "status": "approved"}, sort=[("_id", -1)]))
 
-    def approved_mandates_for(self, phones: list[str]) -> dict:
+    async def approved_mandates_for(self, phones: list[str]) -> dict:
         found = {}
-        for start in range(0, len(phones), 500):
-            chunk = phones[start:start + 500]
-            for r in self.db.execute(
-                    f"SELECT * FROM mandates WHERE status = 'approved' AND phone IN ({','.join('?' * len(chunk))}) "
-                    f"ORDER BY id", chunk):
+        for chunk in _chunks(phones):
+            for r in await _rows(self._mandates.find({"status": "approved", "phone": {"$in": chunk}}).sort("_id", 1)):
                 found[r["phone"]] = r
         return found
 
-    def mandates(self, query: str | None, page: int, per_page: int = 100) -> tuple[list, int]:
-        where, params = "status IN ('approved', 'pending')", []
-        if query:
-            where += " AND (phone LIKE ? OR name LIKE ?)"
-            like = f"%{query.strip()}%"
-            params = [like, like]
-        total = self.db.execute(f"SELECT COUNT(*) FROM mandates WHERE {where}", params).fetchone()[0]
-        rows = self.db.execute(f"SELECT * FROM mandates WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?",
-                               (*params, per_page, max(page - 1, 0) * per_page)).fetchall()
-        return rows, total
+    async def mandates(self, query: str | None, page: int, per_page: int = 100) -> tuple[list, int]:
+        where: dict = {"status": {"$in": ["approved", "pending"]}}
+        if query and query.strip():
+            where.update(_search(("phone", "name"), query))
+        total = await self._mandates.count_documents(where)
+        cursor = self._mandates.find(where).sort("_id", -1).skip(max(page - 1, 0) * per_page).limit(per_page)
+        return await _rows(cursor), total
 
-    def pending_mandates(self, older_than_ts: float, limit: int = 20) -> list:
-        return self.db.execute("SELECT * FROM mandates WHERE status = 'pending' AND created_ts <= ? "
-                               "ORDER BY id LIMIT ?", (older_than_ts, limit)).fetchall()
+    async def pending_mandates(self, older_than_ts: float, limit: int = 20) -> list[Row]:
+        return await _rows(self._mandates.find({"status": "pending", "created_ts": {"$lte": older_than_ts}})
+                           .sort("_id", 1).limit(limit))
 
-    def recent_mandate_attempts(self, phone: str | None, ip: str | None, since_ts: float) -> int:
-        clause, params = [], []
-        if phone:
-            clause.append("phone = ?"); params.append(phone)
-        if ip:
-            clause.append("ip = ?"); params.append(ip)
-        return self.db.execute(f"SELECT COUNT(*) FROM mandates WHERE created_ts >= ? AND ({' OR '.join(clause)})",
-                               (since_ts, *params)).fetchone()[0]
+    async def recent_mandate_attempts(self, phone: str | None, ip: str | None, since_ts: float) -> int:
+        either = ([{"phone": phone}] if phone else []) + ([{"ip": ip}] if ip else [])
+        if not either:
+            return 0
+        return await self._mandates.count_documents({"created_ts": {"$gte": since_ts}, "$or": either})
 
     # settings ----------------------------------------------------------------------------
-    def settings(self, defaults: dict) -> dict:
-        raw = self.get_meta("settings")
-        saved = {}
-        if raw:
-            try:
-                saved = json.loads(raw)
-            except ValueError:
-                saved = {}
+    async def settings(self, defaults: dict) -> dict:
+        saved = await self.get_meta("settings")
+        saved = saved if isinstance(saved, dict) else {}
         return {**defaults, **{k: v for k, v in saved.items() if k in defaults}}
 
-    def save_settings(self, values: dict) -> None:
-        self.set_meta("settings", json.dumps(values))
+    async def save_settings(self, values: dict) -> None:
+        await self.set_meta("settings", dict(values))
 
     # card sign-ups -----------------------------------------------------------------------
-    def create_signup(self, reference: str, phone: str, email: str, name: str, consent_text: str) -> None:
+    async def create_signup(self, reference: str, phone: str, email: str, name: str, consent_text: str) -> None:
         now = self._now_text()
-        with self.db:
-            self.db.execute(
-                "INSERT INTO card_signups(reference, phone, email, name, consent_text, status, created_at, "
-                "updated_at) VALUES (?,?,?,?,?,'started',?,?)", (reference, phone, email, name, consent_text, now, now))
+        await self._signups.insert_one({
+            "_id": reference, "reference": reference, "phone": phone, "email": email, "name": name,
+            "consent_text": consent_text, "status": "started", "message": None, "refunded": 0,
+            "created_at": now, "updated_at": now})
 
-    def signup(self, reference: str) -> sqlite3.Row | None:
-        return self.db.execute("SELECT * FROM card_signups WHERE reference = ?", (reference,)).fetchone()
+    async def signup(self, reference: str) -> Row | None:
+        return _row(await self._signups.find_one({"_id": reference}))
 
-    def update_signup(self, reference: str, status: str, message: str | None = None,
-                      refunded: bool | None = None) -> None:
-        with self.db:
-            self.db.execute(
-                "UPDATE card_signups SET status = ?, message = COALESCE(?, message), "
-                "refunded = COALESCE(?, refunded), updated_at = ? WHERE reference = ?",
-                (status, message, None if refunded is None else int(refunded), self._now_text(), reference))
+    async def update_signup(self, reference: str, status: str, message: str | None = None,
+                            refunded: bool | None = None) -> None:
+        fields = {"status": status, "updated_at": self._now_text()}
+        if message is not None:
+            fields["message"] = message
+        if refunded is not None:
+            fields["refunded"] = int(refunded)
+        await self._signups.update_one({"_id": reference}, {"$set": fields})
 
     # meta --------------------------------------------------------------------------------
-    def set_meta(self, key: str, value: str) -> None:
-        with self.db:
-            self.db.execute("INSERT INTO meta(key, value) VALUES (?, ?) "
-                            "ON CONFLICT(key) DO UPDATE SET value = excluded.value", (key, value))
+    async def set_meta(self, key: str, value) -> None:
+        await self._meta.update_one({"_id": key}, {"$set": {"value": value}}, upsert=True)
 
-    def get_meta(self, key: str) -> str | None:
-        row = self.db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
-        return row["value"] if row else None
+    async def get_meta(self, key: str):
+        doc = await self._meta.find_one({"_id": key})
+        return doc.get("value") if doc else None
+
+    async def meta_default(self, key: str, value):
+        """Returns the stored value, storing `value` first if there is none yet (one winner)."""
+        doc = await self._meta.find_one_and_update({"_id": key}, {"$setOnInsert": {"value": value}},
+                                                   upsert=True, return_document=AFTER)
+        return doc["value"]

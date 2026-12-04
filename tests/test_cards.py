@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import hmac
 import json
-import sqlite3
 import sys
 from pathlib import Path
 
@@ -12,10 +11,10 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from bulk_store import BulkStore  # noqa: E402
 from card_signup import CardSignups, SignupError, parse_card_import  # noqa: E402
 from parsing import parse_bulk_list  # noqa: E402
-from test_bulk import Clock, FakePaystack, make_config, sign_in, statuses  # noqa: E402
+from mongo_fake import SyncStore  # noqa: E402
+from test_bulk import Clock, FakePaystack, make_config, make_store, sign_in, statuses  # noqa: E402
 from web import create_app  # noqa: E402
 from bulk_queue import BulkQueue  # noqa: E402
 
@@ -61,10 +60,11 @@ class CardPaystack(FakePaystack):
 def make(tmp_path, **cfg):
     cfg.setdefault("public_base_url", "https://pay.example.com")
     config = make_config(tmp_path, **cfg)
-    store = BulkStore(config.db_path, config.tz)
+    store = make_store(config)
     fake, clock = CardPaystack(), Clock()
-    queue = BulkQueue(store, fake, config, clock=clock, idle_sleep=0.001)
-    signups = CardSignups(store, fake, config)
+    queue = BulkQueue(store.inner, fake, config, clock=clock, idle_sleep=0.001)
+    signups = CardSignups(store.inner, fake, config)
+    run(signups.load_link())
     return config, store, fake, clock, queue, signups
 
 
@@ -213,22 +213,6 @@ def test_card_removed_or_replaced_before_its_turn(tmp_path):
     assert items["0201234567"]["status"] == "failed" and "No saved card" in items["0201234567"]["message"]
 
 
-def test_old_database_is_upgraded(tmp_path):
-    path = tmp_path / "old.db"
-    db = sqlite3.connect(path)
-    db.executescript("""CREATE TABLE items (id INTEGER PRIMARY KEY AUTOINCREMENT, batch_id INTEGER NOT NULL,
-        line INTEGER, phone TEXT NOT NULL, network TEXT NOT NULL, amount_pesewas INTEGER NOT NULL, email TEXT,
-        name TEXT, status TEXT NOT NULL, reference TEXT NOT NULL UNIQUE, prev_reference TEXT, paid_reference TEXT,
-        attempt INTEGER NOT NULL DEFAULT 1, message TEXT, sent_at REAL, next_check_at REAL, done_at REAL,
-        updated_at TEXT NOT NULL, UNIQUE (batch_id, phone));
-        INSERT INTO items(batch_id, line, phone, network, amount_pesewas, status, reference, updated_at)
-        VALUES (1, 1, '0241234567', 'mtn', 3000, 'paid', 'r1', 'x');""")
-    db.commit()
-    db.close()
-    store = BulkStore(str(path), make_config(tmp_path).tz)
-    assert store.item(1)["method"] == "momo"
-
-
 # --- web ---------------------------------------------------------------------------------
 
 def test_cards_api_signup_page_and_callback(tmp_path):
@@ -301,7 +285,7 @@ def test_webhook_saves_card_and_signup_disabled_without_public_url(tmp_path):
         sig = hmac.new(b"sk_test_secret", body, hashlib.sha512).hexdigest()
         r = client.post("/paystack/webhook", content=body, headers={"x-paystack-signature": sig})
         assert r.json()["outcome"] == "card saved" and run_ref
-        assert app.state.store.active_card("0241234567")
+        assert SyncStore(app.state.store).active_card("0241234567")
 
     (tmp_path / "other").mkdir()
     config2 = make_config(tmp_path / "other")          # no PUBLIC_BASE_URL

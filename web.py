@@ -27,6 +27,7 @@ from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
 
+import database
 from bulk_queue import BulkQueue
 from bulk_store import BulkStore
 from card_signup import CardSignups, SignupError, parse_card_import
@@ -40,6 +41,7 @@ log = logging.getLogger("web")
 STATIC = Path(__file__).resolve().parent / "static"
 
 SESSION_COOKIE = "autodebit_session"
+SHARED_REFRESH_S = 20         # how often settings and the sign-up link are re-read from the database
 SESSION_HOURS = 12
 MAX_FAILS_PER_IP = 8          # wrong passwords from one address within LOCK_MINUTES
 MAX_FAILS_TOTAL = 40          # wrong passwords from everyone within LOCK_MINUTES
@@ -120,41 +122,69 @@ stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="t
 
 def create_app(config: WebConfig, paystack: Paystack | None = None, hubtel: Hubtel | None = None,
                run_queue: bool = True) -> FastAPI:
+    client, db = database.connect(config)
     paystack = paystack or Paystack(config.paystack_secret)
     if hubtel is None and config.hubtel_ready:
         hubtel = Hubtel(config.hubtel_api_id, config.hubtel_api_key, config.hubtel_account,
                         sandbox=config.hubtel_sandbox, proxy=config.hubtel_proxy)
-    store = BulkStore(config.db_path, config.tz)
+    store = BulkStore(db, config.tz)
     defaults = {"prompt_provider": config.default_prompt_provider, "autodebit": config.default_autodebit,
                 "default_charge_by": config.default_charge_by}
+    shared = {"settings": dict(defaults)}     # Settings page choices, kept in the database
 
     def current_settings() -> dict:
-        return store.settings(defaults)
+        return shared["settings"]
 
     queue = BulkQueue(store, paystack, config, hubtel=hubtel, settings=current_settings)
     signups = CardSignups(store, paystack, config)
     momo = MomoSignups(store, hubtel, config)
 
+    async def load_shared() -> None:
+        """Re-reads what another copy of the app (or a restart) may have changed."""
+        shared["settings"] = await store.settings(defaults)
+        await signups.load_link()
+
+    async def refresh_shared():
+        while not queue._stop.is_set():
+            await queue._sleep(SHARED_REFRESH_S)
+            try:
+                await load_shared()
+            except Exception:
+                log.exception("couldn't re-read settings from the database")
+
     async def sweep_approvals():
         while not queue._stop.is_set():
-            try:
-                await momo.sweep()
-            except Exception:
-                log.exception("approval sweep failed")
+            if queue.leading:                  # one copy of the app is enough
+                try:
+                    await momo.sweep()
+                except Exception:
+                    log.exception("approval sweep failed")
             await queue._sleep(60)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        tasks = [asyncio.create_task(queue.run()), asyncio.create_task(sweep_approvals())] if run_queue else []
+        try:
+            await store.init()
+            await load_shared()
+        except Exception as exc:
+            message = database.explain(exc, config)
+            log.error(message)
+            raise RuntimeError(message) from None      # Render marks the deploy failed; the old one keeps running
+        log.info("Connected to MongoDB database %s", config.database_name)
+        tasks = []
+        if run_queue:
+            tasks = [asyncio.create_task(t) for t in (queue.run(), sweep_approvals(), refresh_shared())]
         log.info("Dashboard ready in %s mode; MoMo prompts via %s", "LIVE" if config.live else "TEST",
                  queue.prompt_provider())
         yield
         queue.stop()
         if tasks:
-            await asyncio.wait_for(asyncio.gather(*tasks), timeout=10)
+            await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout=15)
         await paystack.aclose()
         if hubtel:
             await hubtel.aclose()
+        if client is not None:
+            await client.close()
 
     app = FastAPI(title="Auto-debit dashboard", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.store, app.state.queue, app.state.signups, app.state.momo = store, queue, signups, momo
@@ -204,8 +234,8 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, hubtel: Hubt
                 raise HTTPException(400, f"Default amount: {exc}")
         return parse_bulk_list(body.text, default, config.max_charge_pesewas)
 
-    def summarize(parsed, skip_paid_hours: float, charge_by: str) -> dict:
-        plan = store.plan(parsed.rows, skip_paid_hours, charge_by, queue.autodebit_on())
+    async def summarize(parsed, skip_paid_hours: float, charge_by: str) -> dict:
+        plan = await store.plan(parsed.rows, skip_paid_hours, charge_by, queue.autodebit_on())
         to_charge = [(r, p) for r, p in zip(parsed.rows, plan) if p.status == "queued"]
         networks = {}
         for r, p in to_charge:
@@ -230,13 +260,13 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, hubtel: Hubt
             "header_skipped": parsed.header_skipped,
         }
 
-    def item_json(row, card_cache: dict) -> dict:
+    async def item_json(row, card_cache: dict) -> dict:
         method_text = "MoMo prompt"
         if row["method"] == "mandate":
             method_text = "MoMo auto-debit"
         elif row["method"] == "card":
             if row["card_id"] not in card_cache:
-                card = store.card(row["card_id"]) if row["card_id"] else None
+                card = await store.card(row["card_id"]) if row["card_id"] else None
                 card_cache[row["card_id"]] = card_label(card) if card else "Saved card"
             method_text = card_cache[row["card_id"]]
         return {
@@ -252,8 +282,8 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, hubtel: Hubt
     def summary_json(s: dict) -> dict:
         return {**s, "total_text": format_ghs(s["total_pesewas"]), "paid_text": format_ghs(s["paid_pesewas"])}
 
-    def batch_or_404(batch_id: int):
-        if not store.batch(batch_id):
+    async def batch_or_404(batch_id: int):
+        if not await store.batch(batch_id):
             raise HTTPException(404, "No such batch")
 
     # --- pages & api ---------------------------------------------------------------------
@@ -311,13 +341,13 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, hubtel: Hubt
     async def status():
         return {
             "live": config.live,
-            "open_prompts": store.open_count(),
+            "open_prompts": await store.open_count(),
             "max_open_prompts": config.max_open_prompts,
             "send_per_minute": config.send_per_minute,
             "max_charge_text": format_ghs(config.max_charge_pesewas),
-            "last_webhook": store.get_meta("last_webhook"),
-            "saved_cards": store.cards(None, 1, 1)[1],
-            "saved_mandates": store.mandates(None, 1, 1)[1],
+            "last_webhook": await store.get_meta("last_webhook"),
+            "saved_cards": (await store.cards(None, 1, 1))[1],
+            "saved_mandates": (await store.mandates(None, 1, 1))[1],
             "prompt_provider": queue.prompt_provider(),
             "autodebit": queue.autodebit_on(),
             "default_charge_by": current_settings()["default_charge_by"],
@@ -325,12 +355,12 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, hubtel: Hubt
 
     @app.post("/api/batches/preview", dependencies=[Depends(auth)])
     async def preview(body: ListIn):
-        return summarize(read_list(body), body.skip_paid_hours, body.charge_by)
+        return await summarize(read_list(body), body.skip_paid_hours, body.charge_by)
 
     @app.post("/api/batches", dependencies=[Depends(auth)])
     async def create_batch(body: BatchIn):
         parsed = read_list(body)
-        summary = summarize(parsed, body.skip_paid_hours, body.charge_by)
+        summary = await summarize(parsed, body.skip_paid_hours, body.charge_by)
         if summary["to_charge"] == 0:
             raise HTTPException(400, "No numbers left to charge")
         if not body.name.strip():
@@ -338,47 +368,59 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, hubtel: Hubt
             name = f"Collection {now.day} {now:%b}, {now:%H:%M}"
         else:
             name = body.name.strip()
-        batch_id = store.create_batch(name, parsed.rows, body.skip_paid_hours, body.start, body.charge_by,
+        batch_id = await store.create_batch(name, parsed.rows, body.skip_paid_hours, body.start, body.charge_by,
                                       queue.autodebit_on())
         log.info("Batch %s created: %s numbers, %s", batch_id, summary["to_charge"], summary["total_text"])
-        return summary_json(store.batch_summaries(batch_id)[0])
+        return summary_json((await store.batch_summaries(batch_id))[0])
 
     @app.get("/api/batches", dependencies=[Depends(auth)])
     async def list_batches():
-        return [summary_json(s) for s in store.batch_summaries()]
+        return [summary_json(s) for s in await store.batch_summaries()]
 
     @app.get("/api/batches/{batch_id}", dependencies=[Depends(auth)])
     async def get_batch(batch_id: int, status: str = "", q: str = "", page: int = 1):
-        batch_or_404(batch_id)
-        rows, total = store.items(batch_id, status or None, q or None, page)
+        await batch_or_404(batch_id)
+        rows, total = await store.items(batch_id, status or None, q or None, page)
         cache: dict = {}
-        return {"batch": summary_json(store.batch_summaries(batch_id)[0]),
-                "items": [item_json(r, cache) for r in rows], "matching": total, "page": page, "per_page": 100}
+        return {"batch": summary_json((await store.batch_summaries(batch_id))[0]),
+                "items": [await item_json(r, cache) for r in rows], "matching": total, "page": page, "per_page": 100}
 
     @app.post("/api/batches/{batch_id}/{action}", dependencies=[Depends(auth)])
     async def batch_action(batch_id: int, action: str):
-        batch_or_404(batch_id)
+        await batch_or_404(batch_id)
         if action == "pause":
-            store.set_batch_status(batch_id, "paused")
+            await store.set_batch_status(batch_id, "paused")
         elif action == "resume":
-            store.set_batch_status(batch_id, "running")
+            await store.set_batch_status(batch_id, "running")
         elif action == "cancel":
-            store.set_batch_status(batch_id, "cancelled")
+            await store.set_batch_status(batch_id, "cancelled")
         elif action == "retry":
-            count = store.retry_batch(batch_id)
-            return {"requeued": count, "batch": summary_json(store.batch_summaries(batch_id)[0])}
+            count = await store.retry_batch(batch_id)
+            return {"requeued": count, "batch": summary_json((await store.batch_summaries(batch_id))[0])}
         else:
             raise HTTPException(404, "Unknown action")
-        return {"batch": summary_json(store.batch_summaries(batch_id)[0])}
+        return {"batch": summary_json((await store.batch_summaries(batch_id))[0])}
+
+    @app.post("/api/items/{item_id}/check", dependencies=[Depends(auth)])
+    async def check_item(item_id: int):
+        """Asks Paystack/Hubtel directly about one charge, and fixes the record if it was paid."""
+        item = await store.item(item_id)
+        if not item:
+            raise HTTPException(404, "No such customer row")
+        answer = await queue.inspect(item)
+        answer["key_hint"] = config.paystack_secret[-4:]
+        answer["live"] = config.live
+        answer["item"] = await item_json(await store.item(item_id), {})
+        return answer
 
     @app.get("/api/batches/{batch_id}/export.csv", dependencies=[Depends(auth)])
     async def export(batch_id: int):
-        batch_or_404(batch_id)
+        await batch_or_404(batch_id)
         buffer = io.StringIO()
         writer = csv.writer(buffer)
         writer.writerow(["phone", "network", "method", "name", "amount_ghs", "status", "message",
                          "reference", "attempt", "updated_at"])
-        for r in store.all_items(batch_id):
+        for r in await store.all_items(batch_id):
             writer.writerow([r["phone"], NETWORK_NAMES[r["network"]], r["method"], r["name"] or "",
                              f"{r['amount_pesewas'] / 100:.2f}", r["status"], r["message"] or "",
                              r["reference"], r["attempt"], r["updated_at"]])
@@ -397,7 +439,7 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, hubtel: Hubt
             event = json.loads(raw or b"{}")
         except ValueError:
             raise HTTPException(400, "Body is not JSON")
-        store.set_meta("last_webhook", store._now_text())
+        await store.set_meta("last_webhook", store._now_text())
         if event.get("event") == "charge.success" and isinstance(event.get("data"), dict):
             data = event["data"]
             metadata = data.get("metadata")
@@ -409,14 +451,14 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, hubtel: Hubt
             if isinstance(metadata, dict) and metadata.get("purpose") == "save-card":
                 ok, _ = await signups.complete(data.get("reference") or "", data)
                 return {"ok": True, "outcome": "card saved" if ok else "card not saved"}
-            outcome = queue.on_charge_success(data)
+            outcome = await queue.on_charge_success(data)
             return {"ok": True, "outcome": outcome}
         return {"ok": True}
 
     # --- saved cards (dashboard) ---------------------------------------------------------
     @app.get("/api/cards", dependencies=[Depends(auth)])
     async def list_cards(q: str = "", page: int = 1):
-        rows, total = store.cards(q or None, page)
+        rows, total = await store.cards(q or None, page)
         return {
             "signup_link": signups.link(),
             "verify_amount_text": format_ghs(config.card_verify_pesewas),
@@ -434,7 +476,7 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, hubtel: Hubt
     async def import_cards(body: CardImportIn):
         rows, errors = parse_card_import(body.text)
         for r in rows:
-            store.save_card(r["phone"], r["email"], r["name"], {"authorization_code": r["code"]},
+            await store.save_card(r["phone"], r["email"], r["name"], {"authorization_code": r["code"]},
                             "import", None, None)
         return {"imported": len(rows), "errors": errors[:200], "error_count": len(errors)}
 
@@ -442,12 +484,12 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, hubtel: Hubt
     async def rotate_link():
         if not config.public_base_url:
             raise HTTPException(400, "Set PUBLIC_BASE_URL in .env first")
-        signups.rotate_link()
+        await signups.rotate_link()
         return {"signup_link": signups.link()}
 
     @app.post("/api/cards/{card_id}/remove", dependencies=[Depends(auth)])
     async def remove_card(card_id: int):
-        if not store.remove_card(card_id):
+        if not await store.remove_card(card_id):
             raise HTTPException(404, "No such saved card")
         return {"ok": True}
 
@@ -458,7 +500,7 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, hubtel: Hubt
         return {
             "settings": saved,
             "effective": {"prompt_provider": queue.prompt_provider(), "autodebit": queue.autodebit_on()},
-            "paystack": {"ready": True, "live": config.live},
+            "paystack": {"ready": True, "live": config.live, "key_hint": config.paystack_secret[-4:]},
             "hubtel": {"ready": hubtel is not None, "missing": config.hubtel_missing,
                        "sandbox": config.hubtel_sandbox, "proxy": bool(config.hubtel_proxy)},
             "urls": {
@@ -466,7 +508,8 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, hubtel: Hubt
                 "hubtel_preapproval_callback": f"{base}/hubtel/preapproval-callback" if base else None,
                 "paystack_webhook": f"{base}/paystack/webhook" if base else None,
             },
-            "persistent": not str(config.db_path).startswith("/tmp"),
+            "persistent": True,                        # kept in MongoDB
+            "database": config.database_name,
         }
 
     @app.get("/api/settings", dependencies=[Depends(auth)])
@@ -481,7 +524,8 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, hubtel: Hubt
         if body.autodebit and hubtel is None:
             raise HTTPException(400, "MoMo auto-debit needs Hubtel. Add " + ", ".join(config.hubtel_missing) +
                                 " and redeploy.")
-        store.save_settings(body.model_dump())
+        await store.save_settings(body.model_dump())
+        shared["settings"] = await store.settings(defaults)
         log.info("Settings changed: %s", body.model_dump())
         return settings_json()
 
@@ -503,7 +547,7 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, hubtel: Hubt
 
     @app.get("/api/mandates", dependencies=[Depends(auth)])
     async def list_mandates(q: str = "", page: int = 1):
-        rows, total = store.mandates(q or None, page)
+        rows, total = await store.mandates(q or None, page)
         return {
             "available": hubtel is not None, "enabled": queue.autodebit_on(), "link": momo_link(),
             "total": total, "page": page, "per_page": 100,
@@ -576,15 +620,15 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, hubtel: Hubt
     @app.post("/hubtel/callback")
     async def hubtel_callback(request: Request):
         payload = await read_json(request)
-        outcome = queue.on_hubtel_callback(payload)     # only a hint; the status check decides
-        store.set_meta("last_hubtel_callback", store._now_text())
+        outcome = await queue.on_hubtel_callback(payload)     # only a hint; the status check decides
+        await store.set_meta("last_hubtel_callback", store._now_text())
         return {"ok": True, "outcome": outcome}
 
     @app.post("/hubtel/preapproval-callback")
     async def hubtel_preapproval_callback(request: Request):
         payload = await read_json(request)
         reference = str(payload.get("ClientReferenceId") or payload.get("clientReferenceId") or "")
-        if store.mandate_by_reference(reference):
+        if await store.mandate_by_reference(reference):
             asyncio.create_task(momo.refresh(reference))  # confirm with Hubtel's status check
             return {"ok": True, "outcome": "checking"}
         return {"ok": True, "outcome": "not ours"}

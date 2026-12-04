@@ -61,7 +61,7 @@ class ChargeService:
                 phone=wallet["phone"],
                 provider=PAYSTACK_PROVIDER[wallet["network"]],
                 reference=reference,
-                metadata={"wallet": wallet["name"], "source": source},
+                metadata={"application": "autodesk", "wallet": wallet["name"], "source": source},
             )
         except PaystackError as exc:
             self.store.update_charge(reference, FAILED, str(exc))

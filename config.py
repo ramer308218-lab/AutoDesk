@@ -1,8 +1,10 @@
 """Settings, read from the .env file next to this script."""
 
 import os
+import re
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from urllib.parse import quote_plus
 from zoneinfo import ZoneInfo
 
 from dotenv import load_dotenv
@@ -49,9 +51,10 @@ class WebConfig:
     max_open_prompts: int
     prompt_timeout_s: int
     tz: ZoneInfo
-    db_path: str
     host: str
     port: int
+    database_url: str = ""                      # MongoDB: where collections, saved cards and settings live
+    database_name: str = "AutoDesk"
     business_name: str = "Our business"
     public_base_url: str | None = None          # needed for the customer card sign-up link
     card_consent_text: str = ""
@@ -97,12 +100,42 @@ def _int_setting(name: str, default: str, low: int, high: int) -> int:
     return int(raw)
 
 
+def mongo_url(raw: str, username: str = "", password: str = "") -> str:
+    """Fills <db_username> / <db_password> in an Atlas address from DB_USERNAME / DB_PASSWORD.
+    They're URL-encoded, so passwords with symbols like @ or / work as they are."""
+    url = raw.strip().strip('"').strip("'")
+    if not url.startswith(("mongodb://", "mongodb+srv://")):
+        raise ValueError("DATABASE_URL must start with mongodb:// or mongodb+srv://")
+    for pattern, name, value in ((r"<(db_)?username>", "DB_USERNAME", username),
+                                 (r"<(db_)?password>", "DB_PASSWORD", password)):
+        if re.search(pattern, url):
+            if not value.strip():
+                raise ValueError(f"DATABASE_URL still has a placeholder: add {name} on Render "
+                                 f"(or put the real value in DATABASE_URL)")
+            encoded = quote_plus(value.strip())
+            url = re.sub(pattern, lambda _m: encoded, url)
+    return url
+
+
+def _choice(name: str, default: str) -> str:
+    """Reads a setting, ignoring a trailing note like 'paystack  # who sends prompts'."""
+    return os.getenv(name, default).split("#", 1)[0].strip().lower() or default
+
+
 def load_web_config() -> WebConfig:
     load_dotenv()
+    raw_database_url = (os.getenv("DATABASE_URL") or os.getenv("database_url") or "").strip()
     missing = [k for k in ("PAYSTACK_SECRET_KEY", "DASHBOARD_PASSWORD", "CHARGE_EMAIL")
-               if not os.getenv(k, "").strip()]
+               if not os.getenv(k, "").strip()] + ([] if raw_database_url else ["DATABASE_URL"])
     if missing:
         raise SystemExit("Missing settings in .env: " + ", ".join(missing))
+    try:
+        database_url = mongo_url(raw_database_url, os.getenv("DB_USERNAME", ""), os.getenv("DB_PASSWORD", ""))
+    except ValueError as exc:
+        raise SystemExit(str(exc))
+    database_name = os.getenv("DATABASE_NAME", "AutoDesk").split("#", 1)[0].strip() or "AutoDesk"
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,63}", database_name):
+        raise SystemExit("DATABASE_NAME may only use letters, digits, - and _ (for example AutoDesk)")
     secret = os.environ["PAYSTACK_SECRET_KEY"].strip()
     if not secret.startswith(("sk_test_", "sk_live_")):
         raise SystemExit("PAYSTACK_SECRET_KEY should start with sk_test_ or sk_live_")
@@ -118,11 +151,11 @@ def load_web_config() -> WebConfig:
     if public_url and not public_url.startswith(("https://", "http://localhost", "http://127.0.0.1")):
         raise SystemExit("PUBLIC_BASE_URL must start with https:// (customers enter card details there)")
     consent = os.getenv("CARD_CONSENT_TEXT", "").strip()
-    flag = lambda name, default: os.getenv(name, default).strip().lower() in ("1", "true", "yes", "on")
-    provider = os.getenv("PROMPT_PROVIDER", "paystack").strip().lower()
+    flag = lambda name, default: _choice(name, default) in ("1", "true", "yes", "on")
+    provider = _choice("PROMPT_PROVIDER", "paystack")
     if provider not in ("paystack", "hubtel"):
         raise SystemExit("PROMPT_PROVIDER must be paystack or hubtel")
-    charge_by = os.getenv("DEFAULT_CHARGE_BY", "momo").strip().lower()
+    charge_by = _choice("DEFAULT_CHARGE_BY", "momo")
     if charge_by not in ("momo", "saved_first", "saved_only"):
         raise SystemExit("DEFAULT_CHARGE_BY must be momo, saved_first or saved_only")
     return WebConfig(
@@ -150,7 +183,8 @@ def load_web_config() -> WebConfig:
         max_open_prompts=_int_setting("MAX_OPEN_PROMPTS", "150", 1, 5000),
         prompt_timeout_s=_int_setting("PROMPT_TIMEOUT_SECONDS", "300", 200, 3600),
         tz=ZoneInfo(os.getenv("TIMEZONE", "Africa/Accra").strip()),
-        db_path=os.getenv("BULK_DB_PATH", "bulk.db").strip(),
+        database_url=database_url,
+        database_name=database_name,
         host=os.getenv("WEB_HOST", "").strip() or ("0.0.0.0" if on_render else "127.0.0.1"),
         # Render tells the app which port to use in PORT (default 10000)
         port=_int_setting("PORT", os.getenv("WEB_PORT", "8000"), 1, 65535),

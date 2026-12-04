@@ -23,26 +23,31 @@ class CardSignups:
         self.paystack = paystack
         self.config = config
         self._lock = asyncio.Lock()   # callback and webhook can arrive together
+        self._token: str | None = None
 
     # --- the private link ------------------------------------------------------------------
-    def link_token(self) -> str:
-        token = self.store.get_meta("signup_token")
-        if not token:
-            token = self.rotate_link()
-        return token
+    # The link's secret is kept in the database and cached here, so pages can check it quickly.
+    async def load_link(self) -> None:
+        """Reads the link's secret (creating it the first time). Run at start-up and now and then."""
+        self._token = await self.store.meta_default("signup_token", secrets.token_urlsafe(12))
 
-    def rotate_link(self) -> str:
+    def link_token(self) -> str:
+        return self._token or ""
+
+    async def rotate_link(self) -> str:
         token = secrets.token_urlsafe(12)
-        self.store.set_meta("signup_token", token)
+        await self.store.set_meta("signup_token", token)
+        self._token = token
         return token
 
     def link(self) -> str | None:
-        if not self.config.public_base_url:
+        if not self.config.public_base_url or not self._token:
             return None
-        return f"{self.config.public_base_url}/save-card/{self.link_token()}"
+        return f"{self.config.public_base_url}/save-card/{self._token}"
 
     def valid_token(self, token: str) -> bool:
-        return bool(self.config.public_base_url) and secrets.compare_digest(token, self.link_token())
+        return bool(self.config.public_base_url and self._token and token) and \
+            secrets.compare_digest(token, self._token)
 
     # --- sign-up flow ----------------------------------------------------------------------
     async def start(self, name: str, phone: str, email: str, consent: bool) -> str:
@@ -58,7 +63,7 @@ class CardSignups:
             raise SignupError("Please enter a valid email address.")
         name = name.strip()[:80]
         reference = f"card-{secrets.token_hex(8)}"
-        self.store.create_signup(reference, phone, email, name, self.config.consent_text)
+        await self.store.create_signup(reference, phone, email, name, self.config.consent_text)
         try:
             data = await self.paystack.initialize_transaction(
                 email=email,
@@ -66,11 +71,11 @@ class CardSignups:
                 reference=reference,
                 callback_url=f"{self.config.public_base_url}/card/callback",
                 channels=["card"],
-                metadata={"purpose": "save-card", "source": "bulk-debit-card-signup",
+                metadata={"application": "autodesk", "purpose": "save-card", "source": "bulk-debit-card-signup",
                           "phone": phone, "name": name},
             )
         except PaystackError as exc:
-            self.store.update_signup(reference, "failed", str(exc))
+            await self.store.update_signup(reference, "failed", str(exc))
             log.warning("card sign-up start failed: %s", exc)
             raise SignupError("We couldn't start the card payment. Please try again in a moment.")
         return data["authorization_url"]
@@ -78,7 +83,7 @@ class CardSignups:
     async def complete(self, reference: str, data: dict | None = None) -> tuple[bool, str]:
         """Finishes a sign-up from the checkout callback or the webhook. Safe to call twice."""
         async with self._lock:
-            signup = self.store.signup(reference)
+            signup = await self.store.signup(reference)
             if not signup:
                 return False, "We couldn't find this card sign-up."
             if signup["status"] == "saved":
@@ -92,17 +97,17 @@ class CardSignups:
             if status != "success":
                 reason = data.get("gateway_response") or status or "not completed"
                 if status in ("failed", "abandoned", "reversed"):
-                    self.store.update_signup(reference, "failed", reason)
+                    await self.store.update_signup(reference, "failed", reason)
                 return False, f"Your card was not saved: {reason}."
             auth = data.get("authorization") or {}
             if not auth.get("reusable") or not auth.get("authorization_code"):
-                self.store.update_signup(reference, "failed", "Card can't be charged again automatically")
+                await self.store.update_signup(reference, "failed", "Card can't be charged again automatically")
                 await self._refund(signup)
                 return False, ("This card can't be used for automatic payments. "
                                "Please try a different card.")
-            self.store.save_card(signup["phone"], signup["email"], signup["name"] or "", auth, "signup",
+            await self.store.save_card(signup["phone"], signup["email"], signup["name"] or "", auth, "signup",
                                  signup["consent_text"], signup["created_at"])
-            self.store.update_signup(reference, "saved", "Card saved")
+            await self.store.update_signup(reference, "saved", "Card saved")
             await self._refund(signup)
             log.info("card saved for %s", signup["phone"])
             return True, self.saved_message()
@@ -117,8 +122,8 @@ class CardSignups:
             return
         try:
             await self.paystack.refund(signup["reference"])
-            self.store.update_signup(signup["reference"], self.store.signup(signup["reference"])["status"],
-                                     refunded=True)
+            current = await self.store.signup(signup["reference"])
+            await self.store.update_signup(signup["reference"], current["status"], refunded=True)
         except PaystackError as exc:
             log.warning("refund of card check %s failed: %s", signup["reference"], exc)
 

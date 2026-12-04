@@ -15,6 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bulk_queue import BulkQueue  # noqa: E402
 from bulk_store import BulkStore  # noqa: E402
+from mongo_fake import SyncStore, done, fake_database  # noqa: E402
 from config import WebConfig  # noqa: E402
 from parsing import parse_bulk_list  # noqa: E402
 from paystack import PaystackError  # noqa: E402
@@ -32,7 +33,7 @@ def make_config(tmp_path, **kw) -> WebConfig:
                   dashboard_password="a-long-password", charge_email="biz@example.com",
                   customer_email_domain=None, max_charge_pesewas=50000, send_per_minute=600,
                   max_open_prompts=150, prompt_timeout_s=300, tz=ZoneInfo("Africa/Accra"),
-                  db_path=str(tmp_path / "bulk.db"), host="127.0.0.1", port=8000)
+                  database_url=f"mongomock://{tmp_path}", host="127.0.0.1", port=8000)
     values.update(kw)
     return WebConfig(**values)
 
@@ -76,11 +77,18 @@ class FakePaystack:
         pass
 
 
+def make_store(config) -> SyncStore:
+    """A store on a fresh in-memory database, callable without await (store.item(1))."""
+    store = BulkStore(fake_database(config.database_url), config.tz)
+    done(store.init())
+    return SyncStore(store)
+
+
 def setup(tmp_path, text, skip_hours=24, **cfg):
     config = make_config(tmp_path, **cfg)
-    store = BulkStore(config.db_path, config.tz)
+    store = make_store(config)
     fake, clock = FakePaystack(), Clock()
-    queue = BulkQueue(store, fake, config, clock=clock, idle_sleep=0.001)
+    queue = BulkQueue(store.inner, fake, config, clock=clock, idle_sleep=0.001)
     parsed = parse_bulk_list(text, 3000, config.max_charge_pesewas)
     batch_id = store.create_batch("test", parsed.rows, skip_hours, start=True)
     return store, queue, fake, clock, batch_id
@@ -221,9 +229,9 @@ def test_double_payment_flagged_and_restart_recovery(tmp_path):
     store, queue, fake, clock, bid = setup(tmp_path, "0241234567\n0201234567")
     run(drain_sends(store, queue))
     a, b = store.all_items(bid)
-    assert queue.on_charge_success({"reference": a["reference"], "amount": 3000}) == "paid"
-    assert queue.on_charge_success({"reference": a["reference"], "amount": 3000}) == "already"
-    assert queue.on_charge_success({"reference": "someone-else", "amount": 3000}) == "not ours"
+    assert run(queue.on_charge_success({"reference": a["reference"], "amount": 3000})) == "paid"
+    assert run(queue.on_charge_success({"reference": a["reference"], "amount": 3000})) == "already"
+    assert run(queue.on_charge_success({"reference": "someone-else", "amount": 3000})) == "not ours"
     store.mark_paid(b["id"], "ref-one", "ok")
     assert store.mark_paid(b["id"], "ref-two", "ok") == "double"
     assert "Paid twice" in store.item(b["id"])["message"]
@@ -366,7 +374,7 @@ def test_api_preview_create_and_manage(tmp_path):
 
 def test_webhook_signature_and_payment(tmp_path):
     client, app, config = client_for(tmp_path)
-    store = app.state.store
+    store = SyncStore(app.state.store)
     with client:
         sign_in(client)
         b = client.post("/api/batches", json={"text": "0241234567", "default_amount": "30"}).json()

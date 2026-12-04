@@ -13,11 +13,11 @@ from fastapi.testclient import TestClient
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from bulk_queue import BulkQueue  # noqa: E402
-from bulk_store import BulkStore  # noqa: E402
 from hubtel import Hubtel, HubtelError  # noqa: E402
 from momo_signup import MomoSignupError, MomoSignups  # noqa: E402
 from parsing import parse_bulk_list  # noqa: E402
-from test_bulk import Clock, FakePaystack, make_config, sign_in, statuses  # noqa: E402
+from mongo_fake import SyncStore  # noqa: E402
+from test_bulk import Clock, FakePaystack, make_config, make_store, sign_in, statuses  # noqa: E402
 from web import create_app  # noqa: E402
 
 
@@ -85,10 +85,10 @@ class FakeHubtel:
 
 def make(tmp_path, provider="hubtel", autodebit=False, **cfg):
     config = hub_config(tmp_path, **cfg)
-    store = BulkStore(config.db_path, config.tz)
+    store = make_store(config)
     fake_ps, fake_hub, clock = FakePaystack(), FakeHubtel(), Clock()
     settings = {"prompt_provider": provider, "autodebit": autodebit, "default_charge_by": "momo"}
-    queue = BulkQueue(store, fake_ps, config, hubtel=fake_hub, settings=lambda: settings, clock=clock, idle_sleep=0.001)
+    queue = BulkQueue(store.inner, fake_ps, config, hubtel=fake_hub, settings=lambda: settings, clock=clock, idle_sleep=0.001)
     return config, store, fake_ps, fake_hub, clock, queue, settings
 
 
@@ -199,10 +199,10 @@ def test_hubtel_prompt_callback_then_status_check(tmp_path):
         assert hub.prompts[0]["callback_url"] == "https://desk.example.com/hubtel/callback"
         ref_ok, ref_bad = items["0241234567"]["reference"], items["0201234567"]["reference"]
         # callbacks are only hints: paid needs Hubtel's status check to agree
-        assert queue.on_hubtel_callback({"ResponseCode": "0000", "Data": {"ClientReference": ref_ok}}) == "noted"
-        assert queue.on_hubtel_callback({"ResponseCode": "2001", "Message": "failed",
+        assert await queue.on_hubtel_callback({"ResponseCode": "0000", "Data": {"ClientReference": ref_ok}}) == "noted"
+        assert await queue.on_hubtel_callback({"ResponseCode": "2001", "Message": "failed",
                                          "Data": {"ClientReference": ref_bad, "Description": "Insufficient funds"}}) == "noted"
-        assert queue.on_hubtel_callback({"ResponseCode": "0000", "Data": {"ClientReference": "someone-else"}}) == "not ours"
+        assert await queue.on_hubtel_callback({"ResponseCode": "0000", "Data": {"ClientReference": "someone-else"}}) == "not ours"
         hub.status_answer[ref_ok] = "Paid"
         await check_due(store, queue, clock)
         mid = statuses(store, bid)
@@ -223,7 +223,7 @@ def test_forged_success_callback_does_not_mark_paid(tmp_path):
     async def go():
         await drain(store, queue)
         ref = store.all_items(bid)[0]["reference"]
-        queue.on_hubtel_callback({"ResponseCode": "0000", "Data": {"ClientReference": ref}})
+        await queue.on_hubtel_callback({"ResponseCode": "0000", "Data": {"ClientReference": ref}})
         await check_due(store, queue, clock)    # Hubtel's status check still says Unpaid
 
     run(go())
@@ -303,7 +303,7 @@ def test_autodebit_mandates_in_collections(tmp_path):
 
 def test_momo_signup_ussd_and_otp(tmp_path):
     config, store, ps, hub, clock, queue, _ = make(tmp_path)
-    momo = MomoSignups(store, hub, config)
+    momo = MomoSignups(store.inner, hub, config)
 
     async def go():
         state = await momo.start("Ama Mensah", "024 123 4567", "", True, "1.1.1.1")   # network detected
@@ -370,7 +370,7 @@ def test_settings_and_public_momo_flow_with_hubtel(tmp_path):
     config = hub_config(tmp_path)
     hub = FakeHubtel()
     app = create_app(config, paystack=FakePaystack(), hubtel=hub, run_queue=False)
-    store = app.state.store
+    store = SyncStore(app.state.store)
     with TestClient(app) as client:
         sign_in(client)
         assert client.get("/api/mandates").json()["link"] is None or not client.get("/api/mandates").json()["enabled"]

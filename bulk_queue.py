@@ -17,11 +17,14 @@ How it avoids charging anyone twice
   * provider callbacks are only hints: a payment is marked paid only after the provider's own
     status check says so
   * a second payment for an already-paid number is flagged so you can refund it
+  * a charge is claimed in the database before it is sent, and only one running copy of the app
+    (the holder of a short lease) sends charges, so a deploy can't send the same charge twice
 """
 
 import asyncio
 import logging
 import re
+import secrets
 import time
 
 from bulk_store import BulkStore
@@ -39,6 +42,8 @@ ACTION_CHECK_EVERY_S = 300   # card waiting for the customer's bank check: look 
 HUBTEL_FIRST_CHECK_S = 40    # Hubtel usually calls back within ~30 s; its status check is the backstop
 HUBTEL_CHECK_EVERY_S = 45
 HUBTEL_MIN_TIMEOUT_S = 330   # Hubtel prompts expire after about 5 minutes
+LATE_CHECKS_AFTER_S = (600, 3600)   # look again at expired charges 10 and 60 minutes later
+LEASE_S = 30                 # only the copy of the app holding this lease sends charges
 
 
 class BulkQueue:
@@ -53,11 +58,35 @@ class BulkQueue:
         self.idle_sleep = idle_sleep
         self.send_interval = 60 / config.send_per_minute
         self._stop = asyncio.Event()
+        self.instance = secrets.token_hex(6)   # this running copy of the app
+        self.leading = False                   # True while this copy holds the queue lease
 
     # --- lifecycle -----------------------------------------------------------------------
     async def run(self) -> None:
-        await self.recover()
-        await asyncio.gather(self._send_loop(), self._check_loop())
+        await asyncio.gather(self._lead_loop(), self._send_loop(), self._check_loop())
+
+    async def _lead_loop(self) -> None:
+        """Keeps the queue lease. During a deploy the old and new copies of the app run side by side
+        for a moment; the lease makes sure only one of them sends charges."""
+        while not self._stop.is_set():
+            try:
+                holding = await self.store.lead("queue", self.instance, LEASE_S)
+            except Exception:
+                log.exception("couldn't renew the queue lease")
+                holding = False
+            if holding and not self.leading:
+                log.info("This copy of the app now runs the queue")
+                await self.recover()
+            elif self.leading and not holding:
+                log.warning("Another copy of the app runs the queue now")
+            self.leading = holding
+            await self._sleep(LEASE_S / 3)
+        if self.leading:
+            self.leading = False
+            try:
+                await self.store.release("queue", self.instance)
+            except Exception:
+                log.warning("couldn't release the queue lease; it runs out by itself in %ss", LEASE_S)
 
     def stop(self) -> None:
         self._stop.set()
@@ -70,8 +99,8 @@ class BulkQueue:
 
     async def recover(self) -> None:
         """After a restart, anything left 'sending' may or may not have reached the provider: check it."""
-        for item in self.store.items_in("sending"):
-            self.store.mark_prompted(item["id"], "Checking after restart", self.clock())
+        for item in await self.store.items_in("sending"):
+            await self.store.mark_prompted(item["id"], "Checking after restart", self.clock())
 
     # --- choices -------------------------------------------------------------------------
     def prompt_provider(self) -> str:
@@ -96,13 +125,16 @@ class BulkQueue:
     # --- sending -------------------------------------------------------------------------
     async def _send_loop(self) -> None:
         while not self._stop.is_set():
+            if not self.leading:
+                await self._sleep(self.idle_sleep)
+                continue
             try:
-                if self.store.open_count() >= self.config.max_open_prompts:
+                if await self.store.open_count() >= self.config.max_open_prompts:
                     await self._sleep(self.idle_sleep)
                     continue
-                item = self.store.next_queued()
+                item = await self.store.next_queued()
                 if item is None:
-                    self.store.close_finished_batches()
+                    await self.store.close_finished_batches()
                     await self._sleep(self.idle_sleep)
                     continue
                 await self.send(item)
@@ -117,11 +149,11 @@ class BulkQueue:
             await self._send_card(item)
         elif item["method"] == "mandate":
             if not self.autodebit_on():
-                self.store.finish(item["id"], "failed", "MoMo auto-debit is turned off in Settings")
+                await self.store.finish(item["id"], "failed", "MoMo auto-debit is turned off in Settings")
                 return
-            mandate = self.store.approved_mandate(item["phone"])
+            mandate = await self.store.approved_mandate(item["phone"])
             if mandate is None:
-                self.store.finish(item["id"], "failed", "No active MoMo auto-debit approval for this number")
+                await self.store.finish(item["id"], "failed", "No active MoMo auto-debit approval for this number")
                 return
             await self._send_hubtel(item, debit=True, network=mandate["network"])
         elif self.prompt_provider() == "hubtel":
@@ -130,16 +162,17 @@ class BulkQueue:
             await self._send_paystack_prompt(item)
 
     def _metadata(self, item, **extra) -> dict:
-        return {"source": "bulk-debit", "batch_id": item["batch_id"], "phone": item["phone"],
-                "name": item["name"] or "", **extra}
+        return {"application": "autodesk", "source": "bulk-debit", "batch_id": item["batch_id"],
+                "phone": item["phone"], "name": item["name"] or "", **extra}
 
     async def _send_card(self, item) -> None:
-        card = self.store.card_for_item(item)
+        card = await self.store.card_for_item(item)
         if card is None:
-            self.store.finish(item["id"], "failed", "No saved card for this number any more")
+            await self.store.finish(item["id"], "failed", "No saved card for this number any more")
             return
         now = self.clock()
-        self.store.mark_sending(item["id"], now, provider="paystack")
+        if not await self.store.mark_sending(item["id"], now, provider="paystack"):
+            return
         try:
             data = await self.paystack.charge_authorization(
                 email=card["email"],               # Paystack only accepts the card's own email
@@ -149,13 +182,14 @@ class BulkQueue:
                 metadata=self._metadata(item, method="card"),
             )
         except PaystackError as exc:
-            self._paystack_send_error(item, exc, now)
+            await self._paystack_send_error(item, exc, now)
             return
-        self._apply(item, data, age=0)
+        await self._apply(item, data, age=0)
 
     async def _send_paystack_prompt(self, item) -> None:
         now = self.clock()
-        self.store.mark_sending(item["id"], now, provider="paystack")
+        if not await self.store.mark_sending(item["id"], now, provider="paystack"):
+            return
         try:
             data = await self.paystack.charge_mobile_money(
                 email=self.email_for(item),
@@ -166,19 +200,20 @@ class BulkQueue:
                 metadata=self._metadata(item),
             )
         except PaystackError as exc:
-            self._paystack_send_error(item, exc, now)
+            await self._paystack_send_error(item, exc, now)
             return
-        self._apply(item, data, age=0)
+        await self._apply(item, data, age=0)
 
-    def _paystack_send_error(self, item, exc: PaystackError, now: float) -> None:
+    async def _paystack_send_error(self, item, exc: PaystackError, now: float) -> None:
         if exc.uncertain or "duplicate" in str(exc).lower():
-            self.store.mark_prompted(item["id"], f"Checking with Paystack ({exc})", now + FIRST_CHECK_AFTER_S)
+            await self.store.mark_prompted(item["id"], f"Checking with Paystack ({exc})", now + FIRST_CHECK_AFTER_S)
         else:
-            self.store.finish(item["id"], "failed", str(exc))
+            await self.store.finish(item["id"], "failed", str(exc))
 
     async def _send_hubtel(self, item, debit: bool, network: str) -> None:
         now = self.clock()
-        self.store.mark_sending(item["id"], now, provider="hubtel")
+        if not await self.store.mark_sending(item["id"], now, provider="hubtel"):
+            return
         kwargs = dict(network=network, phone=item["phone"], amount_pesewas=item["amount_pesewas"],
                       reference=item["reference"], callback_url=f"{self.config.public_base_url}/hubtel/callback",
                       description=self.description(), name=item["name"] or "", email=item["email"] or "")
@@ -186,16 +221,16 @@ class BulkQueue:
             result = await (self.hubtel.direct_debit(**kwargs) if debit else self.hubtel.prompt(**kwargs))
         except HubtelError as exc:
             if exc.uncertain:
-                self.store.mark_prompted(item["id"], f"Checking with Hubtel ({exc})", now + HUBTEL_FIRST_CHECK_S)
+                await self.store.mark_prompted(item["id"], f"Checking with Hubtel ({exc})", now + HUBTEL_FIRST_CHECK_S)
             else:
-                self.store.finish(item["id"], "failed", str(exc))
+                await self.store.finish(item["id"], "failed", str(exc))
             return
         if result["code"] == "0000":
             message, wait = "Approved, confirming with Hubtel", 5
         else:
             message = "Debiting the approved wallet" if debit else "Prompt sent, waiting for the customer's PIN"
             wait = HUBTEL_FIRST_CHECK_S
-        self.store.mark_prompted(item["id"], message, now + wait)
+        await self.store.mark_prompted(item["id"], message, now + wait)
 
     async def _earlier_attempt_paid(self, item) -> bool:
         """Before a retry: was the previous attempt paid after all?"""
@@ -207,16 +242,16 @@ class BulkQueue:
                 paid = (await self.paystack.verify(reference)).get("status", "").lower() == "success"
         except (PaystackError, HubtelError) as exc:
             if exc.uncertain:      # can't tell yet: try again later instead of risking a double charge
-                self.store.requeue(item["id"], "Waiting to confirm the earlier attempt")
+                await self.store.requeue(item["id"], "Waiting to confirm the earlier attempt")
                 return True
             return False
         if paid:
-            self.store.mark_paid(item["id"], reference, "Paid on an earlier attempt")
+            await self.store.mark_paid(item["id"], reference, "Paid on an earlier attempt")
             return True
         return False
 
     # --- tracking ------------------------------------------------------------------------
-    def _apply(self, item, data: dict, age: float) -> None:
+    async def _apply(self, item, data: dict, age: float) -> None:
         """Updates an item from a Paystack charge or verify answer."""
         status = (data.get("status") or "").lower()
         message = (data.get("gateway_response") or data.get("display_text")
@@ -224,34 +259,39 @@ class BulkQueue:
         waiting_on_bank_check = bool(data.get("paused")) or item["status"] == "action"
         timeout = self.config.card_action_timeout_s if waiting_on_bank_check else self.config.prompt_timeout_s
         if status == "success":
-            self.store.mark_paid(item["id"], item["reference"], message or "Approved")
+            await self.store.mark_paid(item["id"], item["reference"], message or "Approved")
         elif status in ("failed", "reversed"):
-            self.store.finish(item["id"], "failed", message)
+            await self.store.finish(item["id"], "failed", message)
         elif data.get("paused"):
             # The customer's bank wants them to confirm this card payment via a link.
-            self.store.mark_action(item["id"], data.get("authorization_url"),
+            await self.store.mark_action(item["id"], data.get("authorization_url"),
                                    "Customer must open the link to confirm with their bank",
                                    self.clock() + ACTION_CHECK_EVERY_S)
         elif status == "send_otp":
-            self.store.finish(item["id"], "failed", "Paystack asked for a code from the customer; "
+            await self.store.finish(item["id"], "failed", "Paystack asked for a code from the customer; "
                                                     "this can't be done in bulk")
         elif age > timeout:
-            self.store.finish(item["id"], "expired", "Not approved in time")
+            await self.store.finish(item["id"], "expired", "Not approved in time")
         elif status == "abandoned" and age > PROMPT_WINDOW_S and not waiting_on_bank_check:
-            self.store.finish(item["id"], "expired", "Not approved in time")
+            await self.store.finish(item["id"], "expired", "Not approved in time")
         elif waiting_on_bank_check:
-            self.store.mark_action(item["id"], None, item["message"] or "Waiting for the customer's bank check",
+            await self.store.mark_action(item["id"], None, item["message"] or "Waiting for the customer's bank check",
                                    self.clock() + ACTION_CHECK_EVERY_S)
         else:
             wait = FIRST_CHECK_AFTER_S if age == 0 else CHECK_EVERY_S
-            self.store.mark_prompted(item["id"], message or "Prompt sent", self.clock() + wait)
+            await self.store.mark_prompted(item["id"], message or "Prompt sent", self.clock() + wait)
 
     async def _check_loop(self) -> None:
         while not self._stop.is_set():
+            if not self.leading:
+                await self._sleep(self.idle_sleep)
+                continue
             try:
-                for item in self.store.due_checks(self.clock(), limit=10):
+                for item in await self.store.due_checks(self.clock(), limit=10):
                     await self.check(item)
-                self.store.close_finished_batches()
+                for item in await self.store.late_due(self.clock(), LATE_CHECKS_AFTER_S, limit=5):
+                    await self.late_check(item)
+                await self.store.close_finished_batches()
             except Exception:
                 log.exception("check loop error")
             await self._sleep(self.idle_sleep)
@@ -266,31 +306,31 @@ class BulkQueue:
         except PaystackError as exc:
             if item["status"] == "action":
                 if age > self.config.card_action_timeout_s:
-                    self.store.finish(item["id"], "expired", "Bank check not completed in time")
+                    await self.store.finish(item["id"], "expired", "Bank check not completed in time")
                 else:
-                    self.store.mark_action(item["id"], None, item["message"], self.clock() + ACTION_CHECK_EVERY_S)
+                    await self.store.mark_action(item["id"], None, item["message"], self.clock() + ACTION_CHECK_EVERY_S)
             elif not exc.uncertain and age > self.config.prompt_timeout_s:
-                self.store.finish(item["id"], "failed", f"Paystack has no record of this charge ({exc})")
+                await self.store.finish(item["id"], "failed", f"Paystack has no record of this charge ({exc})")
             else:
-                self.store.mark_prompted(item["id"], f"Checking… ({exc})", self.clock() + CHECK_EVERY_S)
+                await self.store.mark_prompted(item["id"], f"Checking… ({exc})", self.clock() + CHECK_EVERY_S)
             return
-        self._apply(item, data, age=age)
+        await self._apply(item, data, age=age)
 
     async def _check_hubtel(self, item) -> None:
         now = self.clock()
         age = now - (item["sent_at"] or now)
         timeout = max(self.config.prompt_timeout_s, HUBTEL_MIN_TIMEOUT_S)
         if not self.hubtel:
-            self.store.mark_prompted(item["id"], "Hubtel isn't set up on the server, can't check this payment",
+            await self.store.mark_prompted(item["id"], "Hubtel isn't set up on the server, can't check this payment",
                                      now + 600)
             return
         try:
             data = await self.hubtel.status(item["reference"])
         except HubtelError as exc:
             if not exc.uncertain and age > timeout:
-                self.store.finish(item["id"], "failed", f"Hubtel has no record of this payment ({exc})")
+                await self.store.finish(item["id"], "failed", f"Hubtel has no record of this payment ({exc})")
             else:
-                self.store.mark_prompted(item["id"], f"Checking… ({exc})", now + HUBTEL_CHECK_EVERY_S)
+                await self.store.mark_prompted(item["id"], f"Checking… ({exc})", now + HUBTEL_CHECK_EVERY_S)
             return
         status = (data.get("status") or "").lower()
         hint = item["hint"] or ""
@@ -299,44 +339,93 @@ class BulkQueue:
             amount = data.get("amount")
             if isinstance(amount, (int, float)) and round(amount * 100) != item["amount_pesewas"]:
                 message = f"Approved, but Hubtel shows GH₵{amount:.2f} instead of {format_ghs(item['amount_pesewas'])}"
-            self.store.mark_paid(item["id"], item["reference"], message)
+            await self.store.mark_paid(item["id"], item["reference"], message)
         elif status == "refunded":
-            self.store.finish(item["id"], "failed", "Refunded by Hubtel")
+            await self.store.finish(item["id"], "failed", "Refunded by Hubtel")
         elif hint.startswith("failed"):
-            self.store.finish(item["id"], "failed", hint.split(":", 1)[-1].strip() or "Declined")
+            await self.store.finish(item["id"], "failed", hint.split(":", 1)[-1].strip() or "Declined")
         elif age > timeout:
-            self.store.finish(item["id"], "expired", "Not approved in time")
+            await self.store.finish(item["id"], "expired", "Not approved in time")
         else:
-            self.store.mark_prompted(item["id"], item["message"] or "Waiting for the customer", now + HUBTEL_CHECK_EVERY_S)
+            await self.store.mark_prompted(item["id"], item["message"] or "Waiting for the customer", now + HUBTEL_CHECK_EVERY_S)
+
+    async def _provider_answer(self, item) -> dict:
+        """Asks the provider of the current attempt about it. Returns a plain summary."""
+        reference = item["reference"]
+        provider = item["provider"] or ("hubtel" if item["method"] == "mandate" else "paystack")
+        if provider == "hubtel":
+            if not self.hubtel:
+                return {"provider": "hubtel", "found": False, "error": "Hubtel isn't set up on the server"}
+            data = await self.hubtel.status(reference)
+            status = (data.get("status") or "").lower()
+            return {"provider": "hubtel", "found": True, "paid": status == "paid", "provider_status": data.get("status"),
+                    "amount": data.get("amount"), "date": data.get("date"), "transaction_id": data.get("transactionId"),
+                    "network_reference": data.get("externalTransactionId"), "message": ""}
+        data = await self.paystack.verify(reference)
+        status = (data.get("status") or "").lower()
+        amount = data.get("amount")
+        return {"provider": "paystack", "found": True, "paid": status == "success", "provider_status": data.get("status"),
+                "message": data.get("gateway_response") or "", "amount": amount / 100 if isinstance(amount, int) else amount,
+                "date": data.get("paid_at") or data.get("created_at"), "channel": data.get("channel"),
+                "transaction_id": data.get("id"), "email": (data.get("customer") or {}).get("email")}
+
+    async def late_check(self, item) -> None:
+        """An expired charge may still have been approved late: ask once more."""
+        try:
+            answer = await self._provider_answer(item)
+        except (PaystackError, HubtelError) as exc:
+            if exc.uncertain:
+                return                      # try again next time round
+            answer = {"paid": False}
+        if answer.get("paid"):
+            await self.store.mark_paid(item["id"], item["reference"], "Paid (approved after the prompt window)")
+        else:
+            await self.store.bump_late_check(item["id"])
+
+    async def inspect(self, item) -> dict:
+        """For the dashboard's details view: what does the provider say? Fixes the record if it was paid."""
+        if not item["sent_at"] and item["status"] in ("queued", "skipped", "cancelled"):
+            return {"found": False, "provider": item["provider"] or "", "error": "Not sent to a provider yet"}
+        try:
+            answer = await self._provider_answer(item)
+        except (PaystackError, HubtelError) as exc:
+            return {"found": False, "provider": item["provider"] or "paystack", "error": str(exc)}
+        answer["corrected"] = False
+        if answer.get("paid") and item["status"] != "paid":
+            await self.store.mark_paid(item["id"], item["reference"], "Paid (confirmed when checked again)")
+            answer["corrected"] = True
+        elif item["status"] in ("prompted", "action"):
+            await self.check(item)
+        return answer
 
     # --- provider callbacks --------------------------------------------------------------
-    def on_charge_success(self, data: dict) -> str:
+    async def on_charge_success(self, data: dict) -> str:
         """Called for a verified Paystack charge.success webhook. Returns what happened."""
         reference = data.get("reference") or ""
-        item = self.store.item_by_reference(reference)
+        item = await self.store.item_by_reference(reference)
         if not item:
             return "not ours"
         message = "Approved"
         amount = data.get("amount")
         if isinstance(amount, int) and amount != item["amount_pesewas"]:
             message = f"Approved, but amount was {format_ghs(amount)} instead of {format_ghs(item['amount_pesewas'])}"
-        outcome = self.store.mark_paid(item["id"], reference, message)
+        outcome = await self.store.mark_paid(item["id"], reference, message)
         if outcome == "double":
             log.warning("Number %s paid twice in batch %s", item["phone"], item["batch_id"])
         return outcome
 
-    def on_hubtel_callback(self, payload: dict) -> str:
+    async def on_hubtel_callback(self, payload: dict) -> str:
         """Hubtel callbacks aren't signed: record what they say, then confirm with a status check."""
         data = payload.get("Data") if isinstance(payload.get("Data"), dict) else {}
-        item = self.store.item_by_reference(str(data.get("ClientReference") or ""))
+        item = await self.store.item_by_reference(str(data.get("ClientReference") or ""))
         if not item:
             return "not ours"
         code = str(payload.get("ResponseCode") or "")
         if code == "0000":
-            self.store.set_hint(item["id"], "success", self.clock())
+            await self.store.set_hint(item["id"], "success", self.clock())
         elif code == "2001":
             reason = (data.get("Description") or payload.get("Message") or "Declined").strip()
             if reason.upper() == "FAILED":
                 reason = "Declined or not completed"
-            self.store.set_hint(item["id"], f"failed: {reason}", self.clock())
+            await self.store.set_hint(item["id"], f"failed: {reason}", self.clock())
         return "noted"

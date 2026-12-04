@@ -270,6 +270,16 @@
   .modal h3 { font: 700 21px/1.2 var(--display); margin: 0 0 8px; letter-spacing: -.01em; }
   .modal p { color: var(--muted); margin: 0 0 20px; white-space: pre-line; }
   .modal .acts { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+  .modal .box.wide { width: min(560px, 100%); max-height: 90vh; overflow-y: auto; }
+  .dl { display: grid; grid-template-columns: 140px 1fr; gap: 8px 14px; margin: 0 0 16px; font-size: 14.5px; }
+  .dl dt { color: var(--muted); }
+  .dl dd { margin: 0; overflow-wrap: anywhere; }
+  .answer { border-radius: 14px; padding: 14px 16px; margin: 0 0 18px; font-size: 14.5px; }
+  .answer.ok { background: #e2f4ea; } .answer.bad { background: #fdefe0; } .answer.neutral { background: #f5f8f6; }
+  .answer h4 { margin: 0 0 8px; font: 650 16px/1.3 var(--display); }
+  .answer .dl { margin: 0; }
+  tr.rowlink { cursor: pointer; }
+  tr.rowlink:focus-visible td { background: var(--forest-soft); }
   #toast { position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 20px); background: var(--ink); color: #fff; padding: 11px 18px;
            border-radius: 99px; font-weight: 600; font-size: 14.5px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s;
            z-index: 50; max-width: 92vw; }
@@ -537,6 +547,8 @@
             <dt>Hubtel payment callback</dt><dd><code id="u-hubtel"></code></dd><dd><button class="btn small" data-copy="u-hubtel">Copy</button></dd>
             <dt>Hubtel approval callback</dt><dd><code id="u-pre"></code></dd><dd><button class="btn small" data-copy="u-pre">Copy</button></dd>
             <dt>Paystack webhook</dt><dd><code id="u-paystack"></code></dd><dd><button class="btn small" data-copy="u-paystack">Copy</button></dd>
+            <dt>Paystack key in use</dt><dd><code id="u-key"></code></dd><dd></dd>
+            <dt>Records are saved in</dt><dd id="u-db"></dd><dd></dd>
             <dt>Server address for Hubtel</dt><dd><code id="u-ip">Not checked yet</code></dd><dd><button class="btn small" id="check-ip">Check</button></dd>
           </dl>
           <div class="setnote" id="hubtel-help"></div>
@@ -595,6 +607,14 @@
 
 <div id="modal" class="modal" hidden role="alertdialog" aria-modal="true" aria-labelledby="m-title">
   <div class="box"><h3 id="m-title"></h3><p id="m-body"></p><div class="acts"><button id="m-no" class="btn">Go back</button><button id="m-yes" class="btn primary"></button></div></div>
+</div>
+<div id="dmodal" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="dm-title">
+  <div class="box wide">
+    <h3 id="dm-title"></h3>
+    <dl class="dl" id="dm-info"></dl>
+    <div id="dm-answer"></div>
+    <div class="acts"><button id="dm-close" class="btn">Close</button><button id="dm-check" class="btn primary"></button></div>
+  </div>
 </div>
 <div id="toast" role="status" aria-live="polite"></div>
 
@@ -832,8 +852,9 @@ function renderDetail(data) {
     state.search || state.tab ? "No customers match this filter." : "No customers in this collection.")));
   for (const it of data.items) {
     const details = el("td", { class: "msg", title: it.reference }, it.message);
-    if (it.auth_url) details.append(" ", el("button", { class: "btn small", onclick: () => copyText(it.auth_url, "Link copied. Send it to " + it.phone) }, "Copy link"));
-    body.append(el("tr", {},
+    if (it.auth_url) details.append(" ", el("button", { class: "btn small", onclick: (e) => { e.stopPropagation(); copyText(it.auth_url, "Link copied. Send it to " + it.phone); } }, "Copy link"));
+    body.append(el("tr", { class: "rowlink", tabindex: "0", title: "Open payment details",
+        onclick: () => openDetails(it), onkeydown: (e) => { if (e.key === "Enter") openDetails(it); } },
       el("td", { class: "num muted" }, it.line),
       el("td", { class: "who" }, el("b", {}, it.phone), it.name ? el("span", {}, it.name) : null),
       el("td", { class: "who" }, it.method === "card" ? el("span", { class: "cardline" }, icon(CARD_SVG), it.method_text)
@@ -871,6 +892,58 @@ $("d-next").addEventListener("click", () => { state.page++; refresh(); });
 let searchTimer;
 $("d-search").addEventListener("input", (e) => { clearTimeout(searchTimer);
   searchTimer = setTimeout(() => { state.search = e.target.value; state.page = 1; refresh(); }, 300); });
+
+// ---------------- payment details ----------------
+const PROVIDER_NAME = { paystack: "Paystack", hubtel: "Hubtel" };
+let detailsItem = null;
+function dlRows(pairs) { return pairs.filter(([, v]) => v !== null && v !== undefined && v !== "").flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)]); }
+function openDetails(it) {
+  detailsItem = it;
+  const provider = it.provider || (it.method === "mandate" ? "hubtel" : "paystack");
+  $("dm-title").textContent = it.name ? `${it.name}, ${it.phone}` : it.phone;
+  $("dm-info").replaceChildren(...dlRows([
+    ["Amount", it.amount_text], ["Status", pill(it.status)], ["Charged by", it.method === "card" ? it.method_text : it.method === "mandate" ? "MoMo auto-debit" : `${it.network} prompt`],
+    ["Provider", it.provider ? PROVIDER_NAME[it.provider] : "Not sent yet"], ["Details", it.message], ["Attempt", String(it.attempt)],
+    ["Reference", el("span", {}, el("code", {}, it.reference), " ", el("button", { class: "btn small", onclick: () => copyText(it.reference, "Reference copied") }, "Copy"))],
+    ["Last update", (it.updated_at || "").replace("T", " ").slice(0, 16)]]));
+  $("dm-answer").replaceChildren(el("div", { class: "answer neutral" },
+    `Not sure about this payment? Ask ${PROVIDER_NAME[provider]} directly. If it confirms the payment, AutoDesk marks it paid. Search the reference in the ${PROVIDER_NAME[provider]} dashboard to see the same transaction.`));
+  const btn = $("dm-check"); btn.textContent = `Check with ${PROVIDER_NAME[provider]}`; btn.disabled = false;
+  $("dmodal").hidden = false; btn.focus();
+}
+function closeDetails() { $("dmodal").hidden = true; detailsItem = null; }
+$("dm-close").addEventListener("click", closeDetails);
+$("dmodal").addEventListener("click", (e) => { if (e.target === $("dmodal")) closeDetails(); });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && !$("dmodal").hidden) closeDetails(); });
+$("dm-check").addEventListener("click", async () => {
+  if (!detailsItem) return;
+  const btn = $("dm-check"); btn.disabled = true; btn.textContent = "Checking…";
+  try {
+    const r = await api(`/api/items/${detailsItem.id}/check`, { method: "POST" });
+    const name = PROVIDER_NAME[r.provider] || "The provider";
+    let box;
+    if (!r.found) {
+      const notFound = /not found|no record/i.test(r.error || "");
+      box = el("div", { class: "answer bad" }, el("h4", {}, notFound ? `${name} has no payment with this reference` : `Couldn't get an answer from ${name}`),
+        el("p", { style: "margin:0" }, r.error || ""),
+        r.provider === "paystack" ? el("p", { style: "margin:8px 0 0" },
+          `This server uses a Paystack ${r.live ? "live" : "test"} key ending in ${r.key_hint}. Make sure you're looking at the same Paystack business, in ${r.live ? "Live" : "Test"} mode (the switch at the top of the Paystack dashboard).`) : null);
+    } else {
+      box = el("div", { class: "answer " + (r.paid ? "ok" : "neutral") },
+        el("h4", {}, r.paid ? `${name} confirms this payment` : `${name} says: ${r.provider_status || "unknown"}`),
+        el("dl", { class: "dl" }, ...dlRows([["Status at " + name, r.provider_status], ["Message", r.message],
+          ["Amount", r.amount !== null && r.amount !== undefined ? "GH₵" + Number(r.amount).toFixed(2) : ""], ["Date", (r.date || "").replace("T", " ").slice(0, 19)],
+          ["Channel", r.channel], ["Customer email", r.email], [name + " ID", r.transaction_id ? String(r.transaction_id) : ""],
+          ["Network reference", r.network_reference],
+          ["Account", r.provider === "paystack" ? `Paystack ${r.live ? "live" : "test"} key ending in ${r.key_hint}` : ""]])));
+      if (r.corrected) toast(`Marked paid: ${name} confirms this payment`);
+    }
+    $("dm-answer").replaceChildren(box);
+    if (r.item) { detailsItem = r.item; }
+    refresh();
+  } catch (err) { toast(err.message, true); }
+  btn.disabled = false; btn.textContent = "Check again";
+});
 
 // ---------------- views ----------------
 const TITLES = { bulk: "Collections", cards: "Saved payments", settings: "Settings" };
@@ -965,6 +1038,8 @@ function renderSettings(d) {
   $("autodebit").disabled = !hub.ready && !d.settings.autodebit;
   $("autodebit-note").textContent = hub.ready ? "Customers sign up with the MoMo link on the Saved payments page. MTN and Telecel only."
                                              : "Needs Hubtel. Add " + hub.missing.join(", ") + " on the server first.";
+  $("u-db").textContent = `MongoDB database ${d.database}. Collections, saved payments and these settings survive restarts and deploys.`;
+  $("u-key").textContent = `${d.paystack.live ? "Live" : "Test"} key ending in ${d.paystack.key_hint}. Payments appear in the Paystack business this key belongs to.`;
   for (const [id, key] of [["u-hubtel", "hubtel_callback"], ["u-pre", "hubtel_preapproval_callback"], ["u-paystack", "paystack_webhook"]])
     $(id).textContent = d.urls[key] || "Set PUBLIC_BASE_URL first";
   $("hubtel-help").textContent = hub.ready
