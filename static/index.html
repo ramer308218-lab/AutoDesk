@@ -178,6 +178,43 @@
   .cardline { display: inline-flex; align-items: center; gap: 8px; }
   .cardline svg { color: var(--forest); }
 
+  /* ---------- settings ---------- */
+  .settings { display: grid; gap: 18px; max-width: 920px; }
+  .set { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-panel); padding: 22px 24px; }
+  .set h2 { font: 650 20px/1.2 var(--display); margin: 0 0 4px; letter-spacing: -.01em; }
+  .set > p { color: var(--muted); margin: 0 0 16px; max-width: 70ch; }
+  .opts { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; }
+  .opt { position: relative; border: 1px solid var(--line); border-radius: 16px; padding: 16px 16px 14px; cursor: pointer; display: grid; gap: 4px; }
+  .opt:hover { border-color: var(--line-strong); }
+  .opt:has(input:checked) { border-color: var(--forest); box-shadow: 0 0 0 1px var(--forest) inset; background: #f6faf8; }
+  .opt:has(input:disabled) { cursor: not-allowed; opacity: .62; }
+  .opt input { position: absolute; top: 16px; right: 16px; accent-color: var(--forest); width: 18px; height: 18px; }
+  .opt b { font: 650 17px/1.2 var(--display); }
+  .opt span { color: var(--muted); font-size: 14px; padding-right: 26px; }
+  .opt .state { margin-top: 6px; font-size: 13px; font-weight: 650; padding: 0; }
+  .ok-t { color: #157a4a; } .bad-t { color: #a85a10; }
+  .switch { display: flex; align-items: center; gap: 14px; border: 1px solid var(--line); border-radius: 16px; padding: 16px; cursor: pointer; }
+  .switch input { appearance: none; width: 46px; height: 26px; border-radius: 99px; background: #cfd8d3; position: relative; flex: none; cursor: pointer; transition: background .2s; }
+  .switch input::after { content: ""; position: absolute; top: 3px; left: 3px; width: 20px; height: 20px; border-radius: 50%; background: #fff; transition: transform .2s; box-shadow: 0 1px 2px rgba(0,0,0,.2); }
+  .switch input:checked { background: var(--forest); }
+  .switch input:checked::after { transform: translateX(20px); }
+  .switch input:disabled { opacity: .5; cursor: not-allowed; }
+  .switch b { display: block; font-weight: 650; }
+  .switch span { color: var(--muted); font-size: 14px; }
+  .kv { display: grid; grid-template-columns: minmax(150px, max-content) 1fr auto; gap: 10px 16px; align-items: center; font-size: 14.5px; }
+  .kv dt { color: var(--muted); }
+  .kv dd { margin: 0; overflow-wrap: anywhere; }
+  .kv code { font: inherit; font-weight: 600; }
+  .setnote { margin-top: 14px; background: #f5f8f6; border-radius: 12px; padding: 11px 14px; color: var(--muted); font-size: 14px; }
+  .setnote b { color: var(--ink); }
+  .savebar { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .tabsline { display: flex; gap: 4px; background: #e6ebe7; padding: 4px; border-radius: 13px; width: fit-content; margin: 22px 0 12px; }
+  .tabsline button { border: none; background: none; padding: 7px 14px; border-radius: 9px; font-weight: 650; color: var(--muted); cursor: pointer; }
+  .tabsline button.on { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(19,38,31,.12); }
+  .linkpanel .rows { grid-column: 1 / -1; display: grid; gap: 12px; }
+  .linkpanel .lbl { font-size: 13.5px; color: #a9c6b8; margin: 0 0 6px; font-weight: 600; }
+  @media (max-width: 640px) { .kv { grid-template-columns: 1fr; } }
+
   /* ---------- drawer ---------- */
   .scrim { position: fixed; inset: 0; background: rgba(10,30,22,.36); z-index: 30; opacity: 0; transition: opacity .2s; }
   .scrim.show { opacity: 1; }
@@ -279,13 +316,18 @@
       </button>
       <button id="nav-cards">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M2.5 10h19M6.5 15h4"/></svg>
-        <span><span class="lbl-long">Saved cards</span><span class="lbl-short">Cards</span></span> <span class="count" id="nav-cards-n" hidden></span>
+        <span><span class="lbl-long">Saved payments</span><span class="lbl-short">Saved</span></span> <span class="count" id="nav-cards-n" hidden></span>
+      </button>
+      <button id="nav-settings">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></svg>
+        Settings
       </button>
     </nav>
     <div class="rail-foot">
       <div class="sys" aria-label="System status">
         <div><span>Waiting for PIN</span><b id="h-open">0</b></div>
         <div><span>Sending pace</span><b id="h-pace">–</b></div>
+        <div><span>MoMo prompts via</span><b id="h-provider">–</b></div>
         <div><span>Paystack updates</span><b id="h-hook">–</b></div>
       </div>
       <span id="mode" class="mode test">Test mode</span>
@@ -302,7 +344,7 @@
       <div class="page-head">
         <div>
           <h1>Collections</h1>
-          <p class="sub">Charge a list of customers by MoMo prompt or saved card, and watch every payment come in.</p>
+          <p class="sub">Charge a list of customers by PIN prompt, saved card or MoMo auto-debit, and watch every payment come in.</p>
         </div>
         <button id="open-new" class="btn primary big">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
@@ -368,31 +410,50 @@
       </section>
     </section>
 
-    <!-- ======================= SAVED CARDS ======================= -->
+    <!-- ======================= SAVED PAYMENTS ======================= -->
     <section id="view-cards" hidden>
       <div class="page-head">
         <div>
-          <h1>Saved cards</h1>
-          <p class="sub">Customers with a saved card are charged automatically, with no prompt and no PIN.</p>
+          <h1>Saved payments</h1>
+          <p class="sub">Customers with a saved card or MoMo auto-debit are charged automatically, with no prompt and no PIN.</p>
         </div>
         <button id="open-import" class="btn big">Import cards</button>
       </div>
 
       <div class="linkpanel">
         <div>
-          <h2>Card sign-up link</h2>
-          <p>Send this to customers by SMS, WhatsApp or email. They agree to be charged and pay <b id="c-verify">GH₵0.10</b> once by card<span id="c-refund">, which is refunded straight away</span>. Their card is then saved here.</p>
+          <h2>Sign-up links</h2>
+          <p>Send these to customers by SMS, WhatsApp or email. With the card link they pay <b id="c-verify">GH₵0.10</b> once<span id="c-refund">, refunded straight away</span>. With the MoMo link they approve auto-debit once on their phone.</p>
         </div>
-        <div id="c-linkwrap" class="linkrow">
-          <input id="c-link" type="text" readonly aria-label="Card sign-up link">
-          <button id="c-copy" class="btn gold">Copy link</button>
-          <button id="c-rotate" class="btn" title="The current link stops working">New link</button>
+        <div class="rows">
+          <div>
+            <p class="lbl">Saved card (Paystack)</p>
+            <div id="c-linkwrap" class="linkrow">
+              <input id="c-link" type="text" readonly aria-label="Card sign-up link">
+              <button id="c-copy" class="btn gold">Copy link</button>
+              <button id="c-rotate" class="btn" title="Both links change; the current ones stop working">New links</button>
+            </div>
+            <div id="c-nolink" class="note" hidden>Set PUBLIC_BASE_URL on the server to the https address customers can reach, then restart. Importing cards works without it.</div>
+          </div>
+          <div>
+            <p class="lbl">MoMo auto-debit (Hubtel, MTN and Telecel)</p>
+            <div id="m-linkwrap" class="linkrow" hidden>
+              <input id="m-link" type="text" readonly aria-label="MoMo auto-debit sign-up link">
+              <button id="m-copy" class="btn gold">Copy link</button>
+            </div>
+            <div id="m-nolink" class="note" hidden></div>
+          </div>
         </div>
-        <div id="c-nolink" class="note" hidden>Set PUBLIC_BASE_URL on the server to the https address customers can reach, then restart. Importing cards works without it.</div>
       </div>
 
-      <div class="tools" style="margin-top:6px">
-        <h2 style="font:650 19px/1.2 var(--display);margin:0">All saved cards <span id="c-total" class="muted" style="font-weight:500"></span></h2>
+      <div class="tabsline" role="tablist" aria-label="Saved payment type">
+        <button id="t-cards" class="on" role="tab">Cards <span id="c-total" class="muted" style="font-weight:500"></span></button>
+        <button id="t-momo" role="tab">MoMo auto-debit <span id="m-total" class="muted" style="font-weight:500"></span></button>
+      </div>
+
+      <div id="p-cards">
+      <div class="tools" style="margin-top:0">
+        <span></span>
         <label class="search">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
           <input id="c-search" type="search" placeholder="Search name, number, email or last 4 digits" aria-label="Search saved cards">
@@ -408,6 +469,79 @@
         <span id="c-range"></span>
         <button id="c-prev" class="btn small">Previous</button>
         <button id="c-next" class="btn small">Next</button>
+      </div>
+      </div>
+
+      <div id="p-momo" hidden>
+        <div class="tools" style="margin-top:0">
+          <span></span>
+          <label class="search">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input id="m-search" type="search" placeholder="Search name or number" aria-label="Search MoMo auto-debit">
+          </label>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>Customer</th><th>Network</th><th>Status</th><th>Details</th><th>Saved</th><th></th></tr></thead>
+            <tbody id="m-rows"></tbody>
+          </table>
+        </div>
+        <div class="pager">
+          <span id="m-range"></span>
+          <button id="m-prev" class="btn small">Previous</button>
+          <button id="m-next" class="btn small">Next</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- ======================= SETTINGS ======================= -->
+    <section id="view-settings" hidden>
+      <div class="page-head">
+        <div>
+          <h1>Settings</h1>
+          <p class="sub">Choose who sends your MoMo PIN prompts, turn MoMo auto-debit on or off, and set how new collections charge customers.</p>
+        </div>
+      </div>
+      <div class="settings">
+        <section class="set">
+          <h2>MoMo PIN prompts</h2>
+          <p>Who sends the prompt a customer approves with their PIN. Applies to collections from the next customer onwards.</p>
+          <div class="opts">
+            <label class="opt"><input type="radio" name="provider" value="paystack"><b>Paystack</b><span>MTN, Telecel and AirtelTigo. Money settles to your Paystack balance.</span><span class="state" id="st-paystack"></span></label>
+            <label class="opt"><input type="radio" name="provider" value="hubtel"><b>Hubtel</b><span>MTN, Telecel and AirtelTigo. Money settles to your Hubtel account.</span><span class="state" id="st-hubtel"></span></label>
+          </div>
+        </section>
+
+        <section class="set">
+          <h2>MoMo auto-debit</h2>
+          <p>Customers approve once on their phone, then collections take payments from their wallet without a PIN prompt. Runs through Hubtel's Direct Debit, for MTN and Telecel numbers.</p>
+          <label class="switch"><input type="checkbox" id="autodebit"><div><b>Debit approved wallets without a prompt</b><span id="autodebit-note">Customers sign up with the MoMo link on the Saved payments page.</span></div></label>
+        </section>
+
+        <section class="set">
+          <h2>Default for new collections</h2>
+          <p>Pre-selected when you start a new collection. You can still change it each time.</p>
+          <div class="opts">
+            <label class="opt"><input type="radio" name="defcharge" value="momo"><b>PIN prompt</b><span>Every customer gets a MoMo prompt.</span></label>
+            <label class="opt"><input type="radio" name="defcharge" value="saved_first"><b>Saved payment first</b><span>Saved card or MoMo auto-debit if they have one, otherwise a prompt.</span></label>
+            <label class="opt"><input type="radio" name="defcharge" value="saved_only"><b>Saved payment only</b><span>Only customers with a saved card or auto-debit are charged.</span></label>
+          </div>
+        </section>
+
+        <div class="savebar"><button id="save-settings" class="btn primary big" disabled>Save settings</button><span id="save-note" class="muted"></span></div>
+
+        <section class="set">
+          <h2>Connection details</h2>
+          <p>Give these to Hubtel and Paystack when they ask. Hubtel only accepts requests from server addresses it has allowlisted, 4 at most.</p>
+          <dl class="kv">
+            <dt>Hubtel payment callback</dt><dd><code id="u-hubtel"></code></dd><dd><button class="btn small" data-copy="u-hubtel">Copy</button></dd>
+            <dt>Hubtel approval callback</dt><dd><code id="u-pre"></code></dd><dd><button class="btn small" data-copy="u-pre">Copy</button></dd>
+            <dt>Paystack webhook</dt><dd><code id="u-paystack"></code></dd><dd><button class="btn small" data-copy="u-paystack">Copy</button></dd>
+            <dt>Server address for Hubtel</dt><dd><code id="u-ip">Not checked yet</code></dd><dd><button class="btn small" id="check-ip">Check</button></dd>
+          </dl>
+          <div class="setnote" id="hubtel-help"></div>
+          <div class="setnote" id="persist-note" hidden><b>On Render's Free plan</b> these choices reset whenever the service restarts. To keep them, set PROMPT_PROVIDER, MOMO_AUTODEBIT and DEFAULT_CHARGE_BY on the service's Environment page.</div>
+        </section>
       </div>
     </section>
   </main>
@@ -432,9 +566,9 @@
 
     <label class="f">Charge by</label>
     <div class="choice" id="chargeby-group">
-      <label><input type="radio" name="chargeby" value="momo" checked><div><b>MoMo prompt</b><span>Every customer approves on their phone with their PIN.</span></div></label>
-      <label><input type="radio" name="chargeby" value="card_first"><div><b>Saved card first</b><span>Customers with a saved card are charged directly; everyone else gets a MoMo prompt.</span></div></label>
-      <label><input type="radio" name="chargeby" value="card_only"><div><b>Saved card only</b><span>Only customers with a saved card are charged; the rest are skipped.</span></div></label>
+      <label><input type="radio" name="chargeby" value="momo" checked><div><b>PIN prompt</b><span>Every customer approves on their phone with their PIN. <span class="via"></span></span></div></label>
+      <label><input type="radio" name="chargeby" value="saved_first"><div><b>Saved payment first</b><span>Customers with a saved card<span class="ad-on"> or MoMo auto-debit</span> are charged directly; everyone else gets a PIN prompt.</span></div></label>
+      <label><input type="radio" name="chargeby" value="saved_only"><div><b>Saved payment only</b><span>Only customers with a saved card<span class="ad-on"> or MoMo auto-debit</span> are charged; the rest are skipped.</span></div></label>
     </div>
     <div class="skip">Skip anyone who already paid in the last <input id="skiphours" class="in" type="number" min="0" value="24" aria-label="Hours"> hours</div>
 
@@ -550,8 +684,14 @@ function hideDrawer() {
 $("scrim").addEventListener("click", hideDrawer);
 document.querySelectorAll("[data-close]").forEach(b => b.addEventListener("click", hideDrawer));
 document.addEventListener("keydown", (e) => { if (e.key === "Escape" && openDrawer && $("modal").hidden) hideDrawer(); });
-$("open-new").addEventListener("click", () => showDrawer("drawer-new"));
-document.querySelectorAll("[data-open-new]").forEach(b => b.addEventListener("click", () => showDrawer("drawer-new")));
+function openNew() {
+  if (!$("numbers").value.trim() && !state.checked && state.defaultChargeBy) {
+    const r = document.querySelector(`input[name="chargeby"][value="${state.defaultChargeBy}"]`); if (r) r.checked = true;
+  }
+  showDrawer("drawer-new");
+}
+$("open-new").addEventListener("click", openNew);
+document.querySelectorAll("[data-open-new]").forEach(b => b.addEventListener("click", openNew));
 $("open-import").addEventListener("click", () => showDrawer("drawer-import"));
 
 // ---------------- new collection ----------------
@@ -593,12 +733,14 @@ function renderPreview(p) {
     el("div", {}, el("span", {}, "Total"), el("b", { class: "gold" }, p.total_text))));
   const tags = [];
   if (p.by_card) tags.push(el("span", { class: "tag" }, "Saved card", el("b", {}, fmt(p.by_card))));
-  for (const [n, c] of Object.entries(p.networks)) tags.push(el("span", { class: "tag" }, n, el("b", {}, fmt(c))));
+  if (p.by_mandate) tags.push(el("span", { class: "tag" }, "MoMo auto-debit", el("b", {}, fmt(p.by_mandate))));
+  const via = p.prompt_provider === "hubtel" ? "Hubtel" : "Paystack";
+  for (const [n, c] of Object.entries(p.networks)) tags.push(el("span", { class: "tag" }, `${n} prompt via ${via}`, el("b", {}, fmt(c))));
   if (tags.length) box.append(el("div", { class: "tags" }, tags));
   const notes = [];
   if (p.duplicates) notes.push(`${fmt(p.duplicates)} repeated number${p.duplicates > 1 ? "s" : ""} taken out`);
   if (p.already_paid) notes.push(`${fmt(p.already_paid)} paid recently and will be skipped`);
-  if (p.no_card) notes.push(`${fmt(p.no_card)} without a saved card will be skipped`);
+  if (p.no_saved) notes.push(`${fmt(p.no_saved)} without a saved payment will be skipped`);
   if (p.error_count) notes.push(`${fmt(p.error_count)} line${p.error_count > 1 ? "s" : ""} with problems left out (listed below)`);
   if (p.header_skipped) notes.push("Header row ignored");
   if (notes.length) box.append(el("ul", { class: "notes" }, notes.map(n => el("li", {}, n))));
@@ -612,6 +754,7 @@ function renderPreview(p) {
   start.disabled = later.disabled = !p.to_charge;
   start.className = "btn primary" + (state.live ? " live" : "");
   start.textContent = p.to_charge ? `Start collection (${fmt(p.to_charge)})` : "Start collection";
+  box.scrollIntoView({ block: "nearest", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 }
 
 async function createBatch(start) {
@@ -693,7 +836,9 @@ function renderDetail(data) {
     body.append(el("tr", {},
       el("td", { class: "num muted" }, it.line),
       el("td", { class: "who" }, el("b", {}, it.phone), it.name ? el("span", {}, it.name) : null),
-      el("td", {}, it.method === "card" ? el("span", { class: "cardline" }, icon(CARD_SVG), it.method_text) : it.network),
+      el("td", { class: "who" }, it.method === "card" ? el("span", { class: "cardline" }, icon(CARD_SVG), it.method_text)
+        : it.method === "mandate" ? [el("b", { style: "font-weight:500" }, "MoMo auto-debit"), el("span", {}, it.network)]
+        : [el("b", { style: "font-weight:500" }, it.network), it.provider === "hubtel" ? el("span", {}, "via Hubtel") : null]),
       el("td", { class: "num" }, it.amount_text), el("td", {}, pill(it.status)), details,
       el("td", { class: "num muted" }, it.attempt)));
   }
@@ -728,15 +873,130 @@ $("d-search").addEventListener("input", (e) => { clearTimeout(searchTimer);
   searchTimer = setTimeout(() => { state.search = e.target.value; state.page = 1; refresh(); }, 300); });
 
 // ---------------- views ----------------
+const TITLES = { bulk: "Collections", cards: "Saved payments", settings: "Settings" };
 function showView(name) {
   view = name;
-  $("view-bulk").hidden = name !== "bulk"; $("view-cards").hidden = name !== "cards";
-  $("nav-bulk").classList.toggle("on", name === "bulk"); $("nav-cards").classList.toggle("on", name === "cards");
-  document.title = name === "bulk" ? "AutoDesk · Collections" : "AutoDesk · Saved cards";
+  for (const v of ["bulk", "cards", "settings"]) {
+    $("view-" + v).hidden = name !== v; $("nav-" + v).classList.toggle("on", name === v);
+  }
+  document.title = "AutoDesk · " + TITLES[name];
+  if (name === "settings") loadSettings();
   refresh();
 }
 $("nav-bulk").addEventListener("click", () => showView("bulk"));
 $("nav-cards").addEventListener("click", () => showView("cards"));
+$("nav-settings").addEventListener("click", () => showView("settings"));
+
+// ---------------- saved MoMo (auto-debit) ----------------
+let savedTab = "cards";
+function showSavedTab(t) {
+  savedTab = t;
+  $("t-cards").classList.toggle("on", t === "cards"); $("t-momo").classList.toggle("on", t === "momo");
+  $("p-cards").hidden = t !== "cards"; $("p-momo").hidden = t !== "momo";
+  $("open-import").hidden = t !== "cards";
+}
+$("t-cards").addEventListener("click", () => showSavedTab("cards"));
+$("t-momo").addEventListener("click", () => showSavedTab("momo"));
+const momoState = { page: 1, search: "" };
+const MANDATE_TEXT = { approved: "Active", pending: "Waiting for approval" };
+async function loadMomo() {
+  const q = new URLSearchParams({ q: momoState.search, page: momoState.page });
+  const data = await api("/api/mandates?" + q);
+  $("m-total").textContent = `(${fmt(data.total)})`;
+  const noLink = $("m-nolink");
+  $("m-linkwrap").hidden = !(data.link && data.enabled);
+  if (data.link && data.enabled) { if (document.activeElement !== $("m-link")) $("m-link").value = data.link; noLink.hidden = true; }
+  else {
+    noLink.hidden = false;
+    noLink.textContent = !data.available ? "Needs Hubtel. Add your Hubtel keys on the server (see Settings), then turn on MoMo auto-debit."
+                                         : "Turn on MoMo auto-debit in Settings to get this link.";
+  }
+  const body = $("m-rows"); body.replaceChildren();
+  if (!data.mandates.length) body.append(el("tr", {}, el("td", { colspan: 6, class: "empty" },
+    momoState.search ? "No auto-debit approvals match your search." : "No MoMo auto-debit approvals yet. Send customers the MoMo link above.")));
+  for (const m of data.mandates) {
+    body.append(el("tr", {},
+      el("td", { class: "who" }, el("b", {}, m.name || m.phone), m.name ? el("span", {}, m.phone) : null),
+      el("td", {}, m.network),
+      el("td", {}, el("span", { class: "pill " + (m.status === "approved" ? "s-paid" : "s-prompted") }, MANDATE_TEXT[m.status] || m.status)),
+      el("td", { class: "msg" }, m.message),
+      el("td", { class: "muted" }, (m.saved_at || "").slice(0, 10)),
+      el("td", { class: "num" }, el("button", { class: "btn small danger", onclick: () => removeMandate(m) }, "Remove"))));
+  }
+  const from = data.total ? (data.page - 1) * data.per_page + 1 : 0, to = Math.min(data.page * data.per_page, data.total);
+  $("m-range").textContent = `${fmt(from)}–${fmt(to)} of ${fmt(data.total)}`;
+  $("m-prev").disabled = data.page <= 1; $("m-next").disabled = to >= data.total;
+}
+async function removeMandate(m) {
+  if (!(await ask(`Remove ${m.name || m.phone}'s auto-debit?`,
+      "AutoDesk also asks Hubtel to cancel the approval. Future collections will send them a PIN prompt instead, or skip them if set to saved payment only.",
+      "Remove auto-debit", true))) return;
+  try { const r = await api(`/api/mandates/${m.id}/remove`, { method: "POST" }); toast(r.message || "Auto-debit removed"); loadMomo(); }
+  catch (err) { toast(err.message, true); }
+}
+$("m-copy").addEventListener("click", () => copyText($("m-link").value, "MoMo auto-debit link copied"));
+$("m-prev").addEventListener("click", () => { momoState.page--; loadMomo(); });
+$("m-next").addEventListener("click", () => { momoState.page++; loadMomo(); });
+let momoSearchTimer;
+$("m-search").addEventListener("input", (e) => { clearTimeout(momoSearchTimer);
+  momoSearchTimer = setTimeout(() => { momoState.search = e.target.value; momoState.page = 1; loadMomo(); }, 300); });
+
+// ---------------- settings ----------------
+let settingsData = null;
+const radio = (name) => document.querySelector(`input[name="${name}"]:checked`)?.value;
+function setRadio(name, value) { const r = document.querySelector(`input[name="${name}"][value="${value}"]`); if (r) r.checked = true; }
+function settingsForm() { return { prompt_provider: radio("provider"), autodebit: $("autodebit").checked, default_charge_by: radio("defcharge") }; }
+function markDirty() {
+  if (!settingsData) return;
+  const now = settingsForm(), was = settingsData.settings;
+  const dirty = now.prompt_provider !== was.prompt_provider || now.autodebit !== !!was.autodebit || now.default_charge_by !== was.default_charge_by;
+  $("save-settings").disabled = !dirty; $("save-note").textContent = dirty ? "Unsaved changes" : "";
+}
+function renderSettings(d) {
+  settingsData = d;
+  setRadio("provider", d.settings.prompt_provider); setRadio("defcharge", d.settings.default_charge_by);
+  $("autodebit").checked = !!d.settings.autodebit;
+  const hub = d.hubtel;
+  $("st-paystack").textContent = d.paystack.live ? "Connected, live mode" : "Connected, test mode";
+  $("st-paystack").className = "state ok-t";
+  $("st-hubtel").textContent = hub.ready ? `Connected${hub.sandbox ? ", sandbox" : ""}` : "Not set up: add " + hub.missing.join(", ");
+  $("st-hubtel").className = "state " + (hub.ready ? "ok-t" : "bad-t");
+  document.querySelector('input[name="provider"][value="hubtel"]').disabled = !hub.ready && d.settings.prompt_provider !== "hubtel";
+  $("autodebit").disabled = !hub.ready && !d.settings.autodebit;
+  $("autodebit-note").textContent = hub.ready ? "Customers sign up with the MoMo link on the Saved payments page. MTN and Telecel only."
+                                             : "Needs Hubtel. Add " + hub.missing.join(", ") + " on the server first.";
+  for (const [id, key] of [["u-hubtel", "hubtel_callback"], ["u-pre", "hubtel_preapproval_callback"], ["u-paystack", "paystack_webhook"]])
+    $(id).textContent = d.urls[key] || "Set PUBLIC_BASE_URL first";
+  $("hubtel-help").textContent = hub.ready
+    ? (hub.proxy ? "Hubtel requests go through your fixed-IP proxy (HUBTEL_PROXY_URL). Allowlist the proxy's address with Hubtel."
+                 : "Ask your Hubtel Retail Systems Engineer to allowlist the server address above. Render's free addresses are shared and can change, so for live use set HUBTEL_PROXY_URL to a fixed-IP proxy.")
+    : "To use Hubtel, add HUBTEL_API_ID, HUBTEL_API_KEY and HUBTEL_ACCOUNT_NUMBER (your Collection or POS sales account) on the server, then redeploy. Set HUBTEL_SANDBOX=true to try it with Hubtel's test numbers first.";
+  $("persist-note").hidden = d.persistent;
+  markDirty();
+}
+async function loadSettings() {
+  try { renderSettings(await api("/api/settings")); } catch (err) { toast(err.message, true); }
+}
+document.querySelectorAll('input[name="provider"], input[name="defcharge"]').forEach(r => r.addEventListener("change", markDirty));
+$("autodebit").addEventListener("change", markDirty);
+$("save-settings").addEventListener("click", async () => {
+  const form = settingsForm(), was = settingsData.settings;
+  if (form.prompt_provider !== was.prompt_provider && !(await ask(`Send MoMo prompts through ${form.prompt_provider === "hubtel" ? "Hubtel" : "Paystack"}?`,
+      "Running collections switch from the next customer onwards. Prompts already sent finish with the provider that sent them.", "Switch provider"))) return;
+  try {
+    renderSettings(await api("/api/settings", { method: "POST", body: JSON.stringify(form) }));
+    toast("Settings saved"); refresh();
+  } catch (err) { toast(err.message, true); }
+});
+document.querySelectorAll("[data-copy]").forEach(b => b.addEventListener("click", () => {
+  const t = $(b.dataset.copy).textContent; if (t.startsWith("http")) copyText(t, "Copied");
+}));
+$("check-ip").addEventListener("click", async () => {
+  const b = $("check-ip"); b.disabled = true; b.textContent = "Checking…";
+  try { const r = await api("/api/settings/server-ip"); $("u-ip").textContent = r.ip + (r.via_proxy ? " (through your proxy)" : ""); }
+  catch (err) { toast(err.message, true); }
+  b.disabled = false; b.textContent = "Check";
+});
 
 // ---------------- saved cards ----------------
 const cards = { page: 1, search: "" };
@@ -774,8 +1034,8 @@ async function removeCard(c) {
 }
 $("c-copy").addEventListener("click", () => copyText($("c-link").value, "Sign-up link copied"));
 $("c-rotate").addEventListener("click", async () => {
-  if (!(await ask("Make a new sign-up link?", "The current link stops working. Anyone you've already sent it to will need the new one.", "Make new link"))) return;
-  try { const r = await api("/api/cards/rotate-link", { method: "POST" }); $("c-link").value = r.signup_link; toast("New link ready"); }
+  if (!(await ask("Make new sign-up links?", "The current card and MoMo links stop working. Anyone you've already sent them to will need the new ones.", "Make new links"))) return;
+  try { const r = await api("/api/cards/rotate-link", { method: "POST" }); $("c-link").value = r.signup_link; toast("New links ready"); loadMomo(); }
   catch (err) { toast(err.message, true); }
 });
 $("c-prev").addEventListener("click", () => { cards.page--; loadCards(); });
@@ -806,8 +1066,14 @@ async function refresh() {
     $("h-open").textContent = `${fmt(status.open_prompts)} of ${fmt(status.max_open_prompts)}`;
     $("h-pace").textContent = `${fmt(status.send_per_minute)} a minute`;
     $("h-hook").textContent = status.last_webhook ? "Instant, last " + status.last_webhook.slice(11, 16) : "By checking";
-    const n = $("nav-cards-n"); n.hidden = !status.saved_cards; n.textContent = fmt(status.saved_cards);
-    if (view === "cards") { await loadCards(); return; }
+    $("h-provider").textContent = status.prompt_provider === "hubtel" ? "Hubtel" : "Paystack";
+    const saved = (status.saved_cards || 0) + (status.saved_mandates || 0);
+    const n = $("nav-cards-n"); n.hidden = !saved; n.textContent = fmt(saved);
+    state.defaultChargeBy = status.default_charge_by;
+    document.querySelectorAll("#chargeby-group .via").forEach(e => { e.textContent = `Sent through ${status.prompt_provider === "hubtel" ? "Hubtel" : "Paystack"}.`; });
+    document.querySelectorAll("#chargeby-group .ad-on").forEach(e => { e.hidden = !status.autodebit; });
+    if (view === "settings") return;
+    if (view === "cards") { await Promise.all([loadCards(), loadMomo()]); return; }
     if (!state.selected && batches.length) state.selected = batches[0].id;
     renderStrip(batches);
     if (state.selected && batches.length) {

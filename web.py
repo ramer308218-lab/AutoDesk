@@ -7,6 +7,8 @@ import asyncio
 import csv
 import hashlib
 import hmac
+
+import httpx
 import html
 import io
 import json
@@ -28,6 +30,8 @@ from pydantic import BaseModel, Field
 from bulk_queue import BulkQueue
 from bulk_store import BulkStore
 from card_signup import CardSignups, SignupError, parse_card_import
+from hubtel import Hubtel
+from momo_signup import MomoSignupError, MomoSignups, momo_consent
 from config import WebConfig, load_web_config
 from parsing import NETWORK_NAMES, ParseError, format_ghs, parse_amount, parse_bulk_list
 from paystack import Paystack
@@ -46,7 +50,7 @@ class ListIn(BaseModel):
     text: str = Field(max_length=2_000_000)
     default_amount: str = ""
     skip_paid_hours: float = Field(24, ge=0, le=24 * 365)
-    charge_by: Literal["momo", "card_first", "card_only"] = "momo"
+    charge_by: Literal["momo", "saved_first", "saved_only", "card_first", "card_only"] = "momo"
 
 
 class BatchIn(ListIn):
@@ -57,6 +61,23 @@ class BatchIn(ListIn):
 class LoginIn(BaseModel):
     username: str = Field(max_length=200)
     password: str = Field(max_length=500)
+
+
+class SettingsIn(BaseModel):
+    prompt_provider: Literal["paystack", "hubtel"]
+    autodebit: bool
+    default_charge_by: Literal["momo", "saved_first", "saved_only"]
+
+
+class MomoStartIn(BaseModel):
+    name: str = Field("", max_length=80)
+    phone: str = Field(max_length=30)
+    network: str = Field("", max_length=20)
+    consent: bool = False
+
+
+class OtpIn(BaseModel):
+    code: str = Field(max_length=12)
 
 
 class CardImportIn(BaseModel):
@@ -97,24 +118,46 @@ stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="t
     return HTMLResponse(body, status_code=200 if ok else 400)
 
 
-def create_app(config: WebConfig, paystack: Paystack | None = None, run_queue: bool = True) -> FastAPI:
+def create_app(config: WebConfig, paystack: Paystack | None = None, hubtel: Hubtel | None = None,
+               run_queue: bool = True) -> FastAPI:
     paystack = paystack or Paystack(config.paystack_secret)
+    if hubtel is None and config.hubtel_ready:
+        hubtel = Hubtel(config.hubtel_api_id, config.hubtel_api_key, config.hubtel_account,
+                        sandbox=config.hubtel_sandbox, proxy=config.hubtel_proxy)
     store = BulkStore(config.db_path, config.tz)
-    queue = BulkQueue(store, paystack, config)
+    defaults = {"prompt_provider": config.default_prompt_provider, "autodebit": config.default_autodebit,
+                "default_charge_by": config.default_charge_by}
+
+    def current_settings() -> dict:
+        return store.settings(defaults)
+
+    queue = BulkQueue(store, paystack, config, hubtel=hubtel, settings=current_settings)
     signups = CardSignups(store, paystack, config)
+    momo = MomoSignups(store, hubtel, config)
+
+    async def sweep_approvals():
+        while not queue._stop.is_set():
+            try:
+                await momo.sweep()
+            except Exception:
+                log.exception("approval sweep failed")
+            await queue._sleep(60)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        task = asyncio.create_task(queue.run()) if run_queue else None
-        log.info("Dashboard ready in %s mode", "LIVE" if config.live else "TEST")
+        tasks = [asyncio.create_task(queue.run()), asyncio.create_task(sweep_approvals())] if run_queue else []
+        log.info("Dashboard ready in %s mode; MoMo prompts via %s", "LIVE" if config.live else "TEST",
+                 queue.prompt_provider())
         yield
         queue.stop()
-        if task:
-            await asyncio.wait_for(task, timeout=10)
+        if tasks:
+            await asyncio.wait_for(asyncio.gather(*tasks), timeout=10)
         await paystack.aclose()
+        if hubtel:
+            await hubtel.aclose()
 
     app = FastAPI(title="Auto-debit dashboard", lifespan=lifespan, docs_url=None, redoc_url=None)
-    app.state.store, app.state.queue, app.state.signups = store, queue, signups
+    app.state.store, app.state.queue, app.state.signups, app.state.momo = store, queue, signups, momo
     app.mount("/fonts", StaticFiles(directory=STATIC / "fonts"), name="fonts")   # public: font files only
 
     # --- sign-in sessions ---------------------------------------------------------------
@@ -162,11 +205,11 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, run_queue: b
         return parse_bulk_list(body.text, default, config.max_charge_pesewas)
 
     def summarize(parsed, skip_paid_hours: float, charge_by: str) -> dict:
-        plan = store.plan(parsed.rows, skip_paid_hours, charge_by)
-        to_charge = [(r, p) for r, p in zip(parsed.rows, plan) if p[0] == "queued"]
+        plan = store.plan(parsed.rows, skip_paid_hours, charge_by, queue.autodebit_on())
+        to_charge = [(r, p) for r, p in zip(parsed.rows, plan) if p.status == "queued"]
         networks = {}
         for r, p in to_charge:
-            if p[1] == "momo":
+            if p.method == "momo":
                 networks[NETWORK_NAMES[r.network]] = networks.get(NETWORK_NAMES[r.network], 0) + 1
         total = sum(r.amount_pesewas for r, _ in to_charge)
         return {
@@ -174,10 +217,12 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, run_queue: b
             "total_pesewas": total,
             "total_text": format_ghs(total),
             "networks": networks,
-            "by_card": sum(1 for _, p in to_charge if p[1] == "card"),
-            "by_momo": sum(1 for _, p in to_charge if p[1] == "momo"),
-            "no_card": sum(1 for p in plan if p[3] == "No saved card"),
-            "already_paid": sum(1 for p in plan if (p[3] or "").startswith("Already paid")),
+            "prompt_provider": queue.prompt_provider(),
+            "by_card": sum(1 for _, p in to_charge if p.method == "card"),
+            "by_mandate": sum(1 for _, p in to_charge if p.method == "mandate"),
+            "by_momo": sum(1 for _, p in to_charge if p.method == "momo"),
+            "no_saved": sum(1 for p in plan if p.message == "No saved payment"),
+            "already_paid": sum(1 for p in plan if (p.message or "").startswith("Already paid")),
             "duplicates": len(parsed.duplicates),
             "duplicate_lines": [{"line": n, "phone": p} for n, p in parsed.duplicates[:200]],
             "errors": [{"line": n, "text": t[:120], "reason": r} for n, t, r in parsed.errors[:200]],
@@ -187,7 +232,9 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, run_queue: b
 
     def item_json(row, card_cache: dict) -> dict:
         method_text = "MoMo prompt"
-        if row["method"] == "card":
+        if row["method"] == "mandate":
+            method_text = "MoMo auto-debit"
+        elif row["method"] == "card":
             if row["card_id"] not in card_cache:
                 card = store.card(row["card_id"]) if row["card_id"] else None
                 card_cache[row["card_id"]] = card_label(card) if card else "Saved card"
@@ -195,7 +242,7 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, run_queue: b
         return {
             "id": row["id"], "line": row["line"], "phone": row["phone"],
             "network": NETWORK_NAMES[row["network"]], "name": row["name"] or "",
-            "method": row["method"], "method_text": method_text,
+            "method": row["method"], "method_text": method_text, "provider": row["provider"] or "",
             "auth_url": row["auth_url"] if row["status"] == "action" else None,
             "amount_text": format_ghs(row["amount_pesewas"]), "status": row["status"],
             "message": row["message"] or "", "reference": row["reference"],
@@ -270,6 +317,10 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, run_queue: b
             "max_charge_text": format_ghs(config.max_charge_pesewas),
             "last_webhook": store.get_meta("last_webhook"),
             "saved_cards": store.cards(None, 1, 1)[1],
+            "saved_mandates": store.mandates(None, 1, 1)[1],
+            "prompt_provider": queue.prompt_provider(),
+            "autodebit": queue.autodebit_on(),
+            "default_charge_by": current_settings()["default_charge_by"],
         }
 
     @app.post("/api/batches/preview", dependencies=[Depends(auth)])
@@ -287,7 +338,8 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, run_queue: b
             name = f"Collection {now.day} {now:%b}, {now:%H:%M}"
         else:
             name = body.name.strip()
-        batch_id = store.create_batch(name, parsed.rows, body.skip_paid_hours, body.start, body.charge_by)
+        batch_id = store.create_batch(name, parsed.rows, body.skip_paid_hours, body.start, body.charge_by,
+                                      queue.autodebit_on())
         log.info("Batch %s created: %s numbers, %s", batch_id, summary["to_charge"], summary["total_text"])
         return summary_json(store.batch_summaries(batch_id)[0])
 
@@ -398,6 +450,144 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, run_queue: b
         if not store.remove_card(card_id):
             raise HTTPException(404, "No such saved card")
         return {"ok": True}
+
+    # --- settings ------------------------------------------------------------------------
+    def settings_json() -> dict:
+        saved = current_settings()
+        base = config.public_base_url
+        return {
+            "settings": saved,
+            "effective": {"prompt_provider": queue.prompt_provider(), "autodebit": queue.autodebit_on()},
+            "paystack": {"ready": True, "live": config.live},
+            "hubtel": {"ready": hubtel is not None, "missing": config.hubtel_missing,
+                       "sandbox": config.hubtel_sandbox, "proxy": bool(config.hubtel_proxy)},
+            "urls": {
+                "hubtel_callback": f"{base}/hubtel/callback" if base else None,
+                "hubtel_preapproval_callback": f"{base}/hubtel/preapproval-callback" if base else None,
+                "paystack_webhook": f"{base}/paystack/webhook" if base else None,
+            },
+            "persistent": not str(config.db_path).startswith("/tmp"),
+        }
+
+    @app.get("/api/settings", dependencies=[Depends(auth)])
+    async def get_settings():
+        return settings_json()
+
+    @app.post("/api/settings", dependencies=[Depends(auth)])
+    async def save_settings(body: SettingsIn):
+        if body.prompt_provider == "hubtel" and hubtel is None:
+            raise HTTPException(400, "Hubtel isn't set up on the server yet. Add " +
+                                ", ".join(config.hubtel_missing) + " and redeploy.")
+        if body.autodebit and hubtel is None:
+            raise HTTPException(400, "MoMo auto-debit needs Hubtel. Add " + ", ".join(config.hubtel_missing) +
+                                " and redeploy.")
+        store.save_settings(body.model_dump())
+        log.info("Settings changed: %s", body.model_dump())
+        return settings_json()
+
+    @app.get("/api/settings/server-ip", dependencies=[Depends(auth)])
+    async def server_ip():
+        """The address Hubtel sees, for its IP allowlist (through HUBTEL_PROXY_URL if set)."""
+        try:
+            async with httpx.AsyncClient(timeout=10, proxy=config.hubtel_proxy or None) as client:
+                ip = (await client.get("https://api.ipify.org", params={"format": "json"})).json()["ip"]
+        except Exception as exc:
+            raise HTTPException(502, f"Couldn't look up the server's address ({exc.__class__.__name__})")
+        return {"ip": ip, "via_proxy": bool(config.hubtel_proxy)}
+
+    # --- saved MoMo (auto-debit approvals) --------------------------------------------------
+    def momo_link() -> str | None:
+        if hubtel is None or not config.public_base_url:
+            return None
+        return f"{config.public_base_url}/save-momo/{signups.link_token()}"
+
+    @app.get("/api/mandates", dependencies=[Depends(auth)])
+    async def list_mandates(q: str = "", page: int = 1):
+        rows, total = store.mandates(q or None, page)
+        return {
+            "available": hubtel is not None, "enabled": queue.autodebit_on(), "link": momo_link(),
+            "total": total, "page": page, "per_page": 100,
+            "mandates": [{"id": r["id"], "phone": r["phone"], "name": r["name"] or "",
+                          "network": NETWORK_NAMES.get(r["network"], r["network"]), "status": r["status"],
+                          "message": r["message"] or "", "saved_at": r["approved_at"] or r["created_at"]}
+                         for r in rows],
+        }
+
+    @app.post("/api/mandates/{mandate_id}/remove", dependencies=[Depends(auth)])
+    async def remove_mandate(mandate_id: int):
+        try:
+            return {"ok": True, "message": await momo.cancel(mandate_id)}
+        except MomoSignupError as exc:
+            raise HTTPException(404, str(exc))
+
+    # --- customer MoMo auto-debit sign-up (public, protected by the secret link) -------------
+    def momo_token_ok(token: str) -> bool:
+        return momo_link() is not None and queue.autodebit_on() and signups.valid_token(token)
+
+    @app.get("/save-momo/{token}")
+    async def save_momo_page(token: str):
+        if not momo_token_ok(token):
+            return result_page("Link not valid", "This auto-debit link isn't active. Ask the business for a new one.",
+                               ok=False)
+        return FileResponse(STATIC / "save-momo.html")
+
+    @app.get("/api/public/save-momo/{token}")
+    async def save_momo_info(token: str):
+        if not momo_token_ok(token):
+            raise HTTPException(404, "Link not valid")
+        return {"business": config.business_name, "consent": momo_consent(config), "sandbox": config.hubtel_sandbox}
+
+    @app.post("/api/public/save-momo/{token}")
+    async def save_momo_start(token: str, body: MomoStartIn, request: Request):
+        if not momo_token_ok(token):
+            raise HTTPException(404, "Link not valid")
+        try:
+            return await momo.start(body.name, body.phone, body.network, body.consent,
+                                    request.client.host if request.client else "?")
+        except MomoSignupError as exc:
+            raise HTTPException(400, str(exc))
+
+    @app.get("/api/public/save-momo/{token}/{reference}")
+    async def save_momo_status(token: str, reference: str):
+        if not momo_token_ok(token):
+            raise HTTPException(404, "Link not valid")
+        try:
+            return await momo.refresh(reference)
+        except MomoSignupError as exc:
+            raise HTTPException(404, str(exc))
+
+    @app.post("/api/public/save-momo/{token}/{reference}/otp")
+    async def save_momo_otp(token: str, reference: str, body: OtpIn):
+        if not momo_token_ok(token):
+            raise HTTPException(404, "Link not valid")
+        try:
+            return await momo.verify_otp(reference, body.code)
+        except MomoSignupError as exc:
+            raise HTTPException(400, str(exc))
+
+    # --- Hubtel callbacks (public; never trusted on their own) --------------------------------
+    async def read_json(request: Request) -> dict:
+        try:
+            body = await request.json()
+        except ValueError:
+            return {}
+        return body if isinstance(body, dict) else {}
+
+    @app.post("/hubtel/callback")
+    async def hubtel_callback(request: Request):
+        payload = await read_json(request)
+        outcome = queue.on_hubtel_callback(payload)     # only a hint; the status check decides
+        store.set_meta("last_hubtel_callback", store._now_text())
+        return {"ok": True, "outcome": outcome}
+
+    @app.post("/hubtel/preapproval-callback")
+    async def hubtel_preapproval_callback(request: Request):
+        payload = await read_json(request)
+        reference = str(payload.get("ClientReferenceId") or payload.get("clientReferenceId") or "")
+        if store.mandate_by_reference(reference):
+            asyncio.create_task(momo.refresh(reference))  # confirm with Hubtel's status check
+            return {"ok": True, "outcome": "checking"}
+        return {"ok": True, "outcome": "not ours"}
 
     # --- customer card sign-up (public, protected by the secret link) ---------------------
     @app.get("/save-card/{token}")

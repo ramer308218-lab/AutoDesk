@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Turn on MoMo auto-debit</title>
+<link rel="preload" href="/fonts/bricolage-grotesque-latin-opsz-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/hanken-grotesk-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/fonts/fonts.css">
+<style>
+  :root { --canvas: #f2f4f1; --ink: #13261f; --muted: #5e6e66; --line: #dce3de; --line-strong: #c5d0c9; --forest: #0e4f38;
+          --forest-hover: #0b4330; --forest-deep: #0a3a29; --forest-soft: #e3efe8; --gold: #f4c430;
+          --display: "Bricolage Grotesque", "Hanken Grotesk", system-ui, sans-serif;
+          --body: "Hanken Grotesk", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 var(--body); color: var(--ink); background: var(--canvas); -webkit-font-smoothing: antialiased; }
+  :focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+  .wrap { max-width: 500px; margin: 0 auto; padding: 36px 20px 48px; }
+  .test { background: #fdf3d0; color: #6b5000; border-radius: 12px; padding: 9px 13px; font-size: 14px; margin-bottom: 18px; }
+  .biz { font-weight: 700; color: var(--forest); font-size: 15px; margin: 0 0 6px; }
+  h1 { font: 750 clamp(30px, 7vw, 38px)/1.05 var(--display); letter-spacing: -.035em; margin: 0 0 10px; }
+  .lede { color: var(--muted); margin: 0 0 24px; }
+
+  .wallet { border-radius: 20px; padding: 20px 22px; color: #e6f1eb; position: relative; overflow: hidden; margin-bottom: 22px;
+            background: linear-gradient(135deg, #0e4f38 0%, #0a3a29 65%, #082d20 100%); box-shadow: 0 18px 36px rgba(10,58,41,.25); }
+  .wallet::after { content: ""; position: absolute; right: -70px; top: -90px; width: 240px; height: 240px; border-radius: 50%;
+                   background: radial-gradient(closest-side, rgba(244,196,48,.22), transparent); }
+  .wallet .row { display: flex; justify-content: space-between; align-items: center; position: relative; z-index: 1; gap: 10px; }
+  .wallet .net { font-weight: 650; font-size: 14px; color: #a9c6b8; }
+  .wallet .num { font: 650 clamp(24px, 7vw, 30px)/1.1 var(--display); letter-spacing: .02em; margin: 22px 0 6px; position: relative; z-index: 1; color: #fff; }
+  .wallet .who { color: #a9c6b8; font-size: 14px; position: relative; z-index: 1; }
+  .badge { background: rgba(244,196,48,.16); color: var(--gold); font-size: 12.5px; font-weight: 700; padding: 3px 10px; border-radius: 99px; }
+
+  .panel { background: #fff; border: 1px solid var(--line); border-radius: 20px; padding: 22px; }
+  label.f { display: block; font-weight: 650; font-size: 14px; margin: 0 0 6px; }
+  .opt { color: var(--muted); font-weight: 400; }
+  .field { margin-bottom: 16px; }
+  input[type=text], input[type=tel], select { width: 100%; font: inherit; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 12px; background: #fff; color: var(--ink); }
+  input:focus, select:focus { outline: none; border-color: var(--forest); box-shadow: 0 0 0 4px var(--forest-soft); }
+  .consent { display: grid; grid-template-columns: 22px 1fr; gap: 10px; align-items: start; background: #f5f8f6; border: 1px solid var(--line);
+             border-radius: 14px; padding: 14px; font-size: 14.5px; cursor: pointer; }
+  .consent input { width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--forest); }
+  .err { margin-top: 14px; background: #fde8e8; color: #9f1d22; border-radius: 12px; padding: 11px 14px; font-size: 14.5px; }
+  button.go { width: 100%; margin-top: 18px; font: inherit; font-weight: 700; font-size: 16px; padding: 14px; border-radius: 13px; border: none;
+              background: var(--forest); color: #fff; cursor: pointer; }
+  button.go:hover:not(:disabled) { background: var(--forest-hover); }
+  button.go:disabled { opacity: .55; cursor: not-allowed; }
+  .link { background: none; border: none; color: var(--forest); font: inherit; font-weight: 650; cursor: pointer; padding: 0; text-decoration: underline; }
+  .safe { display: flex; gap: 10px; align-items: flex-start; color: var(--muted); font-size: 13.5px; margin-top: 16px; }
+  .safe svg { flex: none; margin-top: 2px; color: var(--forest); }
+
+  .wait { text-align: center; padding: 8px 4px; }
+  .pulse { width: 64px; height: 64px; border-radius: 50%; background: var(--forest-soft); margin: 6px auto 16px; display: grid; place-items: center; color: var(--forest);
+           animation: pulse 1.6s ease-in-out infinite; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 14px rgba(14,79,56,.08); } }
+  .wait h2, .done h2 { font: 700 24px/1.15 var(--display); letter-spacing: -.02em; margin: 0 0 8px; }
+  .wait p, .done p { color: var(--muted); margin: 0 0 10px; }
+  .steps { text-align: left; background: #f5f8f6; border-radius: 14px; padding: 14px 16px 14px 34px; margin: 14px 0 0; color: var(--ink); font-size: 14.5px; }
+  .steps li + li { margin-top: 6px; }
+  .otp { display: flex; align-items: center; gap: 10px; justify-content: center; margin: 16px 0 4px; }
+  .otp .prefix { font: 700 24px/1 var(--display); letter-spacing: .06em; color: var(--muted); }
+  .otp input { width: 140px; text-align: center; font: 700 26px/1 var(--display); letter-spacing: .3em; padding: 10px; }
+  .done { text-align: center; padding: 8px 4px; }
+  .icon { width: 64px; height: 64px; border-radius: 50%; display: grid; place-items: center; margin: 6px auto 16px; }
+  .icon.ok { background: #e2f4ea; color: #1f9d63; } .icon.bad { background: #fde8e8; color: #e5484d; }
+  @media (prefers-reduced-motion: reduce) { .pulse { animation: none; } }
+</style>
+</head>
+<body>
+<main class="wrap">
+  <div id="test" class="test" hidden>Test mode: Hubtel sandbox. Nothing real is approved.</div>
+  <p class="biz" id="biz"></p>
+  <h1>Turn on MoMo auto-debit</h1>
+  <p class="lede">Approve once on your phone, and payments you've agreed to are taken from your wallet without a PIN prompt each time. You can cancel whenever you like.</p>
+
+  <div class="wallet" aria-hidden="true">
+    <div class="row"><span class="net" id="w-net">MTN MoMo or Telecel Cash</span><span class="badge">Auto-debit</span></div>
+    <div class="num" id="w-num">0XX XXX XXXX</div>
+    <div class="who" id="w-name">Your name</div>
+  </div>
+
+  <!-- step 1: details -->
+  <form id="form" class="panel" novalidate>
+    <div class="field"><label class="f" for="name">Full name</label>
+      <input id="name" type="text" autocomplete="name" maxlength="80" required></div>
+    <div class="field"><label class="f" for="phone">MoMo number <span class="opt">(the one we have for you)</span></label>
+      <input id="phone" type="tel" autocomplete="tel" placeholder="024 123 4567" required></div>
+    <div class="field"><label class="f" for="network">Network</label>
+      <select id="network"><option value="">Choose your network</option><option value="mtn">MTN MoMo</option><option value="telecel">Telecel Cash</option></select></div>
+    <label class="consent"><input id="consent" type="checkbox"><span id="consent-text"></span></label>
+    <div id="err" class="err" role="alert" hidden></div>
+    <button class="go" id="go" type="submit">Send approval request</button>
+    <p class="safe">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      The approval comes from Hubtel and your network. Nobody here ever asks for your MoMo PIN.
+    </p>
+  </form>
+
+  <!-- step 2a: approve on phone (USSD) -->
+  <section id="ussd" class="panel wait" hidden>
+    <div class="pulse"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2.5" width="12" height="19" rx="2.5"/><path d="M11 18h2"/></svg></div>
+    <h2>Approve on your phone</h2>
+    <p>A request has been sent to <b id="ussd-num"></b>. Approve it to turn on auto-debit.</p>
+    <ol class="steps" id="mtn-steps">
+      <li>If the request doesn't pop up, dial <b>*170#</b>.</li>
+      <li>Choose <b>My Wallet</b>, then <b>My Approvals</b>.</li>
+      <li>Approve the request from this business.</li>
+    </ol>
+    <p style="margin-top:14px;font-size:14px">This page updates by itself once you've approved.</p>
+  </section>
+
+  <!-- step 2b: enter code (OTP) -->
+  <form id="otp" class="panel wait" hidden novalidate>
+    <div class="pulse"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z"/></svg></div>
+    <h2>Enter the code from the SMS</h2>
+    <p>Your number already has auto-debit with another business, so your network sent a 4-digit code to <b id="otp-num"></b> instead of a prompt.</p>
+    <div class="otp"><span class="prefix" id="otp-prefix"></span><span class="prefix">-</span>
+      <input id="otp-code" inputmode="numeric" maxlength="4" autocomplete="one-time-code" aria-label="4-digit code"></div>
+    <div id="otp-err" class="err" role="alert" hidden></div>
+    <button class="go" id="otp-go" type="submit">Confirm code</button>
+  </form>
+
+  <!-- step 3: result -->
+  <section id="done" class="panel done" hidden>
+    <div class="icon" id="done-icon"></div>
+    <h2 id="done-title"></h2>
+    <p id="done-text"></p>
+    <button class="link" id="again" hidden>Try again</button>
+  </section>
+</main>
+<script>
+const token = location.pathname.split("/").filter(Boolean).pop();
+const $ = (id) => document.getElementById(id);
+const show = (id) => ["form", "ussd", "otp", "done"].forEach(x => { $(x).hidden = x !== id; });
+let reference = null, poll = null, business = "the business";
+
+function showError(id, text) { const e = $(id); e.textContent = text; e.hidden = false; }
+function guessNetwork(phone) {
+  const p = phone.replace(/\D/g, "").replace(/^233/, "0"), pre = p.slice(0, 3);
+  if (["024", "025", "053", "054", "055", "059"].includes(pre)) return "mtn";
+  if (["020", "050"].includes(pre)) return "telecel";
+  return "";
+}
+
+fetch(`/api/public/save-momo/${token}`).then(r => r.ok ? r.json() : Promise.reject()).then(info => {
+  business = info.business;
+  $("biz").textContent = info.business; document.title = "MoMo auto-debit · " + info.business;
+  $("consent-text").textContent = info.consent;
+  $("test").hidden = !info.sandbox;
+}).catch(() => { showError("err", "This link isn't active any more. Ask the business for a new one."); $("go").disabled = true; });
+
+$("name").addEventListener("input", e => { $("w-name").textContent = e.target.value.trim() || "Your name"; });
+$("phone").addEventListener("input", e => {
+  $("w-num").textContent = e.target.value.trim() || "0XX XXX XXXX";
+  const g = guessNetwork(e.target.value); if (g) $("network").value = g;
+  $("w-net").textContent = $("network").selectedOptions[0]?.value ? $("network").selectedOptions[0].text : "MTN MoMo or Telecel Cash";
+});
+$("network").addEventListener("change", () => { $("w-net").textContent = $("network").value ? $("network").selectedOptions[0].text : "MTN MoMo or Telecel Cash"; });
+
+function render(state) {
+  if (state.status === "approved") {
+    stopPoll(); show("done");
+    $("done-icon").className = "icon ok"; $("done-icon").innerHTML = '<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>';
+    $("done-title").textContent = "Auto-debit is on";
+    $("done-text").textContent = `${business} can now take agreed payments from your wallet without a PIN prompt. You can cancel any time.`;
+    $("again").hidden = true;
+  } else if (state.status === "failed") {
+    stopPoll(); show("done");
+    $("done-icon").className = "icon bad"; $("done-icon").innerHTML = '<svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M12 7v6"/><path d="M12 17h.01"/></svg>';
+    $("done-title").textContent = "Auto-debit wasn't turned on";
+    $("done-text").textContent = (state.message || "The approval didn't go through.") + " Nothing was taken from your wallet.";
+    $("again").hidden = false;
+  } else if (state.verification === "OTP") {
+    show("otp"); $("otp-prefix").textContent = state.otp_prefix || ""; setTimeout(() => $("otp-code").focus(), 50);
+  } else {
+    show("ussd"); $("mtn-steps").hidden = state.network !== "MTN MoMo";
+  }
+}
+function startPoll() {
+  stopPoll();
+  poll = setInterval(async () => {
+    if (!reference || document.hidden) return;
+    try { const r = await fetch(`/api/public/save-momo/${token}/${reference}`); if (r.ok) render(await r.json()); } catch {}
+  }, 4000);
+}
+function stopPoll() { if (poll) clearInterval(poll); poll = null; }
+
+$("form").addEventListener("submit", async (e) => {
+  e.preventDefault(); $("err").hidden = true;
+  const phone = $("phone").value.trim(), name = $("name").value.trim(), network = $("network").value;
+  if (!name || !phone) { showError("err", "Fill in your name and MoMo number."); return; }
+  if (!network) { showError("err", "Choose your network."); return; }
+  if (!$("consent").checked) { showError("err", "Tick the box to agree before you continue."); return; }
+  $("go").disabled = true; $("go").textContent = "Sending…";
+  try {
+    const res = await fetch(`/api/public/save-momo/${token}`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name, phone, network, consent: true }) });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Something went wrong. Try again.");
+    reference = body.reference; $("ussd-num").textContent = phone; $("otp-num").textContent = phone;
+    render(body); if (body.status === "pending") startPoll();
+  } catch (err) { showError("err", err.message); }
+  $("go").disabled = false; $("go").textContent = "Send approval request";
+});
+
+$("otp").addEventListener("submit", async (e) => {
+  e.preventDefault(); $("otp-err").hidden = true;
+  const code = $("otp-code").value.replace(/\D/g, "");
+  if (code.length !== 4) { showError("otp-err", "Enter the 4-digit code from the SMS."); return; }
+  $("otp-go").disabled = true; $("otp-go").textContent = "Checking…";
+  try {
+    const res = await fetch(`/api/public/save-momo/${token}/${reference}/otp`, { method: "POST",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : "That code didn't work.");
+    if (body.status === "pending") { show("ussd"); $("mtn-steps").hidden = true;
+      document.querySelector("#ussd h2").textContent = "Finishing your approval"; document.querySelector("#ussd p").textContent = "Your code was accepted. This takes a few seconds."; }
+    else render(body);
+    startPoll();
+  } catch (err) { showError("otp-err", err.message); }
+  $("otp-go").disabled = false; $("otp-go").textContent = "Confirm code";
+});
+$("again").addEventListener("click", () => { reference = null; show("form"); });
+</script>
+</body>
+</html>

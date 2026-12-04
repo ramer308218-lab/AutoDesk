@@ -4,7 +4,7 @@ This project has two tools that share the same Paystack code:
 
 | Tool | Use it to | Start it with |
 |---|---|---|
-| **Web dashboard** | Paste or upload a list of customer numbers (5,000 or more) and charge them all through a queue, by MoMo prompt or by **saved card**, with live results | `python web.py` |
+| **Web dashboard** | Paste or upload a list of customer numbers (5,000 or more) and charge them all through a queue, by MoMo PIN prompt (Paystack or Hubtel), **saved card** (Paystack) or **MoMo auto-debit** (Hubtel), with live results | `python web.py` |
 | **Telegram bot** | Debit your own MoMo / Telecel wallets on demand or on a schedule | `python bot.py` |
 
 Both work with **MTN MoMo, Telecel Cash and AirtelTigo Money**. The money goes into your Paystack balance, and Paystack pays it out to your settlement account (your MoMo merchant number or bank).
@@ -17,7 +17,9 @@ Both work with **MTN MoMo, Telecel Cash and AirtelTigo Money**. The money goes i
 - Nobody loses money without approving. The thing to guard against is *your own system* sending someone two prompts. The dashboard is built to prevent that (see below).
 - Tell customers before you run a batch. An unexpected prompt is often declined.
 
-**Cards:** after a customer pays you once by card, Paystack gives you a reusable code for that card, and later charges go through **without any prompt**. The dashboard's **Saved cards** feature uses this (see below).
+**Cards:** after a customer pays you once by card, Paystack gives you a reusable code for that card, and later charges go through **without any prompt**. The dashboard's **Saved payments** page uses this (see below).
+
+**MoMo auto-debit:** Paystack can't do this, but **Hubtel's Direct Debit** can, for MTN and Telecel numbers. The customer approves your Hubtel account once on their phone, then later charges need no PIN. Turn it on in **Settings** (see "Paystack or Hubtel" below).
 
 ---
 
@@ -153,6 +155,47 @@ To set it up from the Render dashboard:
 
 On Render the app listens on `0.0.0.0:$PORT` by itself, and the card sign-up link uses the service's https address. Keep it to **one instance** (the disk already enforces this), because the queue runs inside the web process.
 
+## Paystack or Hubtel (Settings page)
+
+Open **Settings** in the side menu:
+
+| Setting | Choices |
+|---|---|
+| **MoMo PIN prompts** | **Paystack** or **Hubtel**. Both cover MTN, Telecel and AirtelTigo. Switching applies from the next customer; prompts already sent finish with the provider that sent them. |
+| **MoMo auto-debit** | On or off. Uses Hubtel Direct Debit (MTN and Telecel). |
+| **Default for new collections** | PIN prompt, Saved payment first, or Saved payment only. |
+
+Cards always go through Paystack. Every charge records which provider handled it, and the dashboard checks each result with that provider's own status API.
+
+### Setting up Hubtel
+
+1. In your Hubtel business account, open **Develop → API keys** (API ID and API Key) and **Develop → Account IDs** (the **Collection / "POS sales"** account number).
+2. Ask your **Hubtel Retail Systems Engineer** to:
+   - enable mobile money **receive** and **Direct Debit** on your keys;
+   - **allowlist your server's IP address**. Hubtel accepts 4 at most, and refuses everything else with a 403.
+3. In Render (service → **Environment**), add `HUBTEL_API_ID`, `HUBTEL_API_KEY` and `HUBTEL_ACCOUNT_NUMBER`. To test first, also set `HUBTEL_SANDBOX=true`. Then redeploy.
+4. In **Settings**, choose Hubtel for prompts and/or turn on MoMo auto-debit, then **Save settings**.
+5. Under **Connection details** you'll find:
+   - the two Hubtel callback URLs and the Paystack webhook URL, to give the providers if asked;
+   - a **Check** button that shows the address Hubtel sees from your server.
+
+**About the IP allowlist on Render:** Render's standard outbound addresses are shared with other customers in the same region and aren't guaranteed to stay the same. For live use, route Hubtel calls through a fixed-IP proxy (for example QuotaGuard) by setting `HUBTEL_PROXY_URL`, and allowlist the proxy's addresses. Render also sells dedicated IPs on its Pro workspace plan.
+
+**Sandbox test numbers** (with `HUBTEL_SANDBOX=true`): `0240000001` approves, `0240000002` has insufficient funds, `0240000003` declines, `0240000004` never answers (expires).
+
+### MoMo auto-debit for customers
+
+With auto-debit on, the **Saved payments** page shows a **MoMo auto-debit link**. The customer:
+1. opens the link and enters their name, MTN or Telecel number and network;
+2. ticks the box agreeing to be debited without a PIN, and presses **Send approval request**;
+3. approves Hubtel's request on their phone. On MTN, if it doesn't pop up, they can dial `*170#` → My Wallet → My Approvals. If their number already has auto-debit with another business, they get an SMS code and type it on the page instead.
+
+The page updates by itself when the approval comes through, and the customer appears under **Saved payments → MoMo auto-debit**. Collections set to **Saved payment first** or **Saved payment only** then debit them with no prompt. **Remove** also asks Hubtel to cancel the approval.
+
+AutoDesk never asks for or stores a customer's PIN. The approval is held by Hubtel and the network; AutoDesk only keeps a record of it. A number can try 3 times an hour, and one connection 10 times an hour.
+
+**Settings on the Free plan:** the Free plan's database resets on restart, which also resets Settings. To keep your choices, set `PROMPT_PROVIDER`, `MOMO_AUTODEBIT` and `DEFAULT_CHARGE_BY` in Render. Approved auto-debit records also live in that database, so for real use move to a paid plan with a disk.
+
 ## Going live
 
 Put your **live secret key** (`sk_live_…`) in `.env` and restart. The badge in the side menu turns red and says **Live mode**. Do a small batch of 2–3 of your own numbers first. Paystack charges its normal fee on each transaction.
@@ -224,10 +267,13 @@ Then run `sudo systemctl enable --now autodebit`. For the dashboard, use `web.py
 | `static/save-card.html` | The page customers open to save their card |
 | `bot.py`, `charges.py`, `storage.py` | Telegram bot |
 | `paystack.py` | The only code that talks to Paystack |
+| `hubtel.py` | The only code that talks to Hubtel (prompts, Direct Debit, approvals, status checks) |
+| `momo_signup.py` | MoMo auto-debit sign-up: Hubtel approval by USSD or SMS code |
+| `static/save-momo.html` | The page customers open to turn on MoMo auto-debit |
 | `parsing.py` | Amounts, phone numbers, networks, pasted lists |
 | `config.py` | Reads `.env` |
 | `tests/` | Offline tests: `pip install pytest && python -m pytest -q` |
 
 ## Fully automatic mobile money (no PIN each time)
 
-Saved cards already work without a prompt. For **mobile money** without a prompt, you need a mandate the customer approves once. **MTN's MoMo Collections API** has a *pre-approval* call for this (MTN wallets only), and **Hubtel** offers direct debit for MTN and Telecel. Both need merchant onboarding with them. `paystack.py` is the only gateway-specific file, so another gateway can be added later.
+This is built in through Hubtel Direct Debit (see "MoMo auto-debit for customers" above). MTN's own MoMo API also has a pre-approval product, if you ever want to connect to MTN directly. Background: for **mobile money** without a prompt, you need a mandate the customer approves once. **MTN's MoMo Collections API** has a *pre-approval* call for this (MTN wallets only), and **Hubtel** offers direct debit for MTN and Telecel. Both need merchant onboarding with them. `paystack.py` is the only gateway-specific file, so another gateway can be added later.

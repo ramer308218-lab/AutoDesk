@@ -12,14 +12,20 @@ Item statuses
   cancelled  batch was cancelled before this number's turn
 """
 
+import json
 import secrets
 import sqlite3
 import time
+from collections import namedtuple
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
 OPEN = ("sending", "prompted", "action")    # a number with one of these never gets another charge
 RETRYABLE = ("failed", "expired")
+CHARGE_BY_ALIASES = {"card_first": "saved_first", "card_only": "saved_only"}
+
+# How one customer in a new collection will be charged
+Plan = namedtuple("Plan", "status method card_id mandate_id message")
 FINAL = ("paid", "failed", "expired", "skipped", "cancelled")
 
 SCHEMA = """
@@ -78,6 +84,26 @@ CREATE TABLE IF NOT EXISTS cards (
     updated_at         TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS cards_by_phone ON cards(phone, active);
+CREATE TABLE IF NOT EXISTS mandates (       -- MoMo auto-debit approvals (Hubtel Direct Debit)
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    phone             TEXT NOT NULL,
+    network           TEXT NOT NULL,
+    name              TEXT,
+    provider          TEXT NOT NULL DEFAULT 'hubtel',
+    status            TEXT NOT NULL,           -- pending | approved | failed | cancelled
+    reference         TEXT NOT NULL UNIQUE,    -- clientReferenceId sent to Hubtel
+    preapproval_id    TEXT,
+    verification_type TEXT,                    -- USSD | OTP
+    otp_prefix        TEXT,
+    message           TEXT,
+    consent_text      TEXT,
+    ip                TEXT,
+    created_at        TEXT NOT NULL,
+    created_ts        REAL NOT NULL,
+    updated_at        TEXT NOT NULL,
+    approved_at       TEXT
+);
+CREATE INDEX IF NOT EXISTS mandates_by_phone ON mandates(phone, status);
 CREATE TABLE IF NOT EXISTS card_signups (
     reference    TEXT PRIMARY KEY,
     phone        TEXT NOT NULL,
@@ -93,14 +119,19 @@ CREATE TABLE IF NOT EXISTS card_signups (
 """
 
 ITEM_COLUMNS_ADDED_LATER = {
-    "method": "TEXT NOT NULL DEFAULT 'momo'",   # momo | card
+    "method": "TEXT NOT NULL DEFAULT 'momo'",   # momo (PIN prompt) | card | mandate (MoMo auto-debit)
     "card_id": "INTEGER",
     "auth_url": "TEXT",
+    "mandate_id": "INTEGER",
+    "provider": "TEXT",                         # paystack | hubtel: who handled the current attempt
+    "prev_provider": "TEXT",                    # who handled the previous attempt (for safe retries)
+    "hint": "TEXT",                             # unverified news from a provider callback
 }
 
 
 def new_reference(batch_id: int, line: int, attempt: int) -> str:
-    return f"bk{batch_id}-{line}-{attempt}-{secrets.token_hex(3)}"
+    """Letters and digits only, under 36 characters: accepted by both Paystack and Hubtel."""
+    return f"BK{batch_id}L{line}A{attempt}X{secrets.token_hex(4)}"
 
 
 class BulkStore:
@@ -134,38 +165,44 @@ class BulkStore:
             found.update({r["phone"]: r["batch_id"] for r in rows})
         return found
 
-    def plan(self, rows: list, skip_paid_hours: float, charge_by: str) -> list[tuple]:
-        """For each row: (status, method, card_id, message). charge_by: momo | card_first | card_only."""
-        recent = self.recently_paid([r.phone for r in rows], skip_paid_hours)
-        cards = self.active_cards_for([r.phone for r in rows]) if charge_by != "momo" else {}
+    def plan(self, rows: list, skip_paid_hours: float, charge_by: str, use_mandates: bool = False) -> list:
+        """How each row will be charged. charge_by: momo | saved_first | saved_only.
+        Saved payments are a card (Paystack) first, then a MoMo auto-debit approval (Hubtel)."""
+        charge_by = CHARGE_BY_ALIASES.get(charge_by, charge_by)
+        phones = [r.phone for r in rows]
+        recent = self.recently_paid(phones, skip_paid_hours)
+        cards = self.active_cards_for(phones) if charge_by != "momo" else {}
+        mandates = self.approved_mandates_for(phones) if charge_by != "momo" and use_mandates else {}
         plan = []
         for r in rows:
             if r.phone in recent:
-                plan.append(("skipped", "momo", None, f"Already paid in batch #{recent[r.phone]}"))
+                plan.append(Plan("skipped", "momo", None, None, f"Already paid in batch #{recent[r.phone]}"))
             elif r.phone in cards:
-                plan.append(("queued", "card", cards[r.phone]["id"], None))
-            elif charge_by == "card_only":
-                plan.append(("skipped", "momo", None, "No saved card"))
+                plan.append(Plan("queued", "card", cards[r.phone]["id"], None, None))
+            elif r.phone in mandates:
+                plan.append(Plan("queued", "mandate", None, mandates[r.phone]["id"], None))
+            elif charge_by == "saved_only":
+                plan.append(Plan("skipped", "momo", None, None, "No saved payment"))
             else:
-                plan.append(("queued", "momo", None, None))
+                plan.append(Plan("queued", "momo", None, None, None))
         return plan
 
     def create_batch(self, name: str, rows: list, skip_paid_hours: float, start: bool,
-                     charge_by: str = "momo") -> int:
-        plan = self.plan(rows, skip_paid_hours, charge_by)
+                     charge_by: str = "momo", use_mandates: bool = False) -> int:
+        plan = self.plan(rows, skip_paid_hours, charge_by, use_mandates)
         now = self._now_text()
         with self.db:
             cur = self.db.execute("INSERT INTO batches(name, status, created_at) VALUES (?,?,?)",
                                   (name, "running" if start else "paused", now))
             batch_id = cur.lastrowid
-            for r, (status, method, card_id, message) in zip(rows, plan):
+            for r, pl in zip(rows, plan):
                 reference = new_reference(batch_id, r.line, 1)
                 cur = self.db.execute(
                     "INSERT INTO items(batch_id, line, phone, network, amount_pesewas, email, name, "
-                    "status, reference, message, method, card_id, updated_at) "
-                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    "status, reference, message, method, card_id, mandate_id, updated_at) "
+                    "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     (batch_id, r.line, r.phone, r.network, r.amount_pesewas, r.email, r.name,
-                     status, reference, message, method, card_id, now))
+                     pl.status, reference, pl.message, pl.method, pl.card_id, pl.mandate_id, now))
                 self.db.execute("INSERT INTO refs(reference, item_id) VALUES (?,?)",
                                 (reference, cur.lastrowid))
         return batch_id
@@ -226,6 +263,7 @@ class BulkStore:
                 reference = new_reference(batch_id, r["line"], attempt)
                 self.db.execute(
                     "UPDATE items SET status = 'queued', attempt = ?, prev_reference = ?, reference = ?, "
+                    "prev_provider = provider, provider = NULL, hint = NULL, "
                     "message = 'Retry queued', sent_at = NULL, next_check_at = NULL, auth_url = NULL, "
                     "updated_at = ? "
                     "WHERE id = ?", (attempt, r["reference"], reference, now, r["id"]))
@@ -295,8 +333,14 @@ class BulkStore:
         with self.db:
             self.db.execute(f"UPDATE items SET {cols} WHERE id = ?", (*fields.values(), item_id))
 
-    def mark_sending(self, item_id: int, now: float) -> None:
-        self._update(item_id, status="sending", sent_at=now, message=None)
+    def mark_sending(self, item_id: int, now: float, provider: str = "paystack") -> None:
+        self._update(item_id, status="sending", sent_at=now, message=None, provider=provider, hint=None)
+
+    def set_hint(self, item_id: int, hint: str, next_check_at: float) -> None:
+        """Records unverified callback news and asks the queue to check the item right away."""
+        with self.db:
+            self.db.execute("UPDATE items SET hint = ?, next_check_at = ? WHERE id = ? AND status IN ('prompted', 'sending')",
+                            (hint, next_check_at, item_id))
 
     def mark_prompted(self, item_id: int, message: str, next_check_at: float) -> None:
         self._update(item_id, status="prompted", message=message, next_check_at=next_check_at)
@@ -397,6 +441,88 @@ class BulkStore:
             cur = self.db.execute("UPDATE cards SET active = 0, updated_at = ? WHERE id = ? AND active = 1",
                                   (self._now_text(), card_id))
         return cur.rowcount > 0
+
+    # MoMo auto-debit approvals -----------------------------------------------------------
+    def create_mandate(self, phone: str, network: str, name: str, reference: str, consent_text: str,
+                       ip: str) -> int:
+        now = self._now_text()
+        with self.db:
+            cur = self.db.execute(
+                "INSERT INTO mandates(phone, network, name, status, reference, consent_text, ip, created_at, "
+                "created_ts, updated_at) VALUES (?,?,?,'pending',?,?,?,?,?,?)",
+                (phone, network, name, reference, consent_text, ip, now, time.time(), now))
+        return cur.lastrowid
+
+    def mandate(self, mandate_id: int) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM mandates WHERE id = ?", (mandate_id,)).fetchone()
+
+    def mandate_by_reference(self, reference: str) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM mandates WHERE reference = ?", (reference,)).fetchone()
+
+    def update_mandate(self, mandate_id: int, **fields) -> None:
+        fields["updated_at"] = self._now_text()
+        if fields.get("status") == "approved":
+            fields.setdefault("approved_at", fields["updated_at"])
+        cols = ", ".join(f"{k} = ?" for k in fields)
+        with self.db:
+            if fields.get("status") == "approved":   # one approved mandate per number: the newest wins
+                row = self.mandate(mandate_id)
+                self.db.execute("UPDATE mandates SET status = 'cancelled', message = 'Replaced by a newer approval', "
+                                "updated_at = ? WHERE phone = ? AND status = 'approved' AND id != ?",
+                                (fields["updated_at"], row["phone"], mandate_id))
+            self.db.execute(f"UPDATE mandates SET {cols} WHERE id = ?", (*fields.values(), mandate_id))
+
+    def approved_mandate(self, phone: str) -> sqlite3.Row | None:
+        return self.db.execute("SELECT * FROM mandates WHERE phone = ? AND status = 'approved' "
+                               "ORDER BY id DESC LIMIT 1", (phone,)).fetchone()
+
+    def approved_mandates_for(self, phones: list[str]) -> dict:
+        found = {}
+        for start in range(0, len(phones), 500):
+            chunk = phones[start:start + 500]
+            for r in self.db.execute(
+                    f"SELECT * FROM mandates WHERE status = 'approved' AND phone IN ({','.join('?' * len(chunk))}) "
+                    f"ORDER BY id", chunk):
+                found[r["phone"]] = r
+        return found
+
+    def mandates(self, query: str | None, page: int, per_page: int = 100) -> tuple[list, int]:
+        where, params = "status IN ('approved', 'pending')", []
+        if query:
+            where += " AND (phone LIKE ? OR name LIKE ?)"
+            like = f"%{query.strip()}%"
+            params = [like, like]
+        total = self.db.execute(f"SELECT COUNT(*) FROM mandates WHERE {where}", params).fetchone()[0]
+        rows = self.db.execute(f"SELECT * FROM mandates WHERE {where} ORDER BY id DESC LIMIT ? OFFSET ?",
+                               (*params, per_page, max(page - 1, 0) * per_page)).fetchall()
+        return rows, total
+
+    def pending_mandates(self, older_than_ts: float, limit: int = 20) -> list:
+        return self.db.execute("SELECT * FROM mandates WHERE status = 'pending' AND created_ts <= ? "
+                               "ORDER BY id LIMIT ?", (older_than_ts, limit)).fetchall()
+
+    def recent_mandate_attempts(self, phone: str | None, ip: str | None, since_ts: float) -> int:
+        clause, params = [], []
+        if phone:
+            clause.append("phone = ?"); params.append(phone)
+        if ip:
+            clause.append("ip = ?"); params.append(ip)
+        return self.db.execute(f"SELECT COUNT(*) FROM mandates WHERE created_ts >= ? AND ({' OR '.join(clause)})",
+                               (since_ts, *params)).fetchone()[0]
+
+    # settings ----------------------------------------------------------------------------
+    def settings(self, defaults: dict) -> dict:
+        raw = self.get_meta("settings")
+        saved = {}
+        if raw:
+            try:
+                saved = json.loads(raw)
+            except ValueError:
+                saved = {}
+        return {**defaults, **{k: v for k, v in saved.items() if k in defaults}}
+
+    def save_settings(self, values: dict) -> None:
+        self.set_meta("settings", json.dumps(values))
 
     # card sign-ups -----------------------------------------------------------------------
     def create_signup(self, reference: str, phone: str, email: str, name: str, consent_text: str) -> None:

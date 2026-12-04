@@ -45,3 +45,21 @@ services:
       # Optional: leave empty to use this service's https://<name>.onrender.com address
       - key: PUBLIC_BASE_URL
         sync: false
+      # Optional: Hubtel for MoMo PIN prompts and MoMo auto-debit (see README)
+      - key: HUBTEL_API_ID
+        sync: false
+      - key: HUBTEL_API_KEY
+        sync: false
+      - key: HUBTEL_ACCOUNT_NUMBER
+        sync: false
+      - key: HUBTEL_PROXY_URL
+        sync: false
+      - key: HUBTEL_SANDBOX
+        value: "false"
+      # Starting values for the Settings page
+      - key: PROMPT_PROVIDER
+        value: paystack
+      - key: MOMO_AUTODEBIT
+        value: "false"
+      - key: DEFAULT_CHARGE_BY
+        value: momo

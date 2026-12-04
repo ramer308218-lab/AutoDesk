@@ -58,10 +58,28 @@ class WebConfig:
     card_verify_pesewas: int = 10               # small first charge that confirms the card
     card_refund_verify: bool = True
     card_action_timeout_s: int = 86400          # how long a "bank check" link stays open
+    hubtel_api_id: str | None = None
+    hubtel_api_key: str | None = None
+    hubtel_account: str | None = None           # Collection ("POS sales") account number
+    hubtel_sandbox: bool = False
+    hubtel_proxy: str | None = None             # fixed-IP outbound proxy for Hubtel's IP allowlist
+    default_prompt_provider: str = "paystack"   # used until changed on the Settings page
+    default_autodebit: bool = False
+    default_charge_by: str = "momo"
 
     @property
     def live(self) -> bool:
         return self.paystack_secret.startswith("sk_live_")
+
+    @property
+    def hubtel_ready(self) -> bool:
+        return bool(self.hubtel_api_id and self.hubtel_api_key and self.hubtel_account and self.public_base_url)
+
+    @property
+    def hubtel_missing(self) -> list:
+        names = {"HUBTEL_API_ID": self.hubtel_api_id, "HUBTEL_API_KEY": self.hubtel_api_key,
+                 "HUBTEL_ACCOUNT_NUMBER": self.hubtel_account, "PUBLIC_BASE_URL": self.public_base_url}
+        return [k for k, v in names.items() if not v]
 
     @property
     def consent_text(self) -> str:
@@ -100,7 +118,22 @@ def load_web_config() -> WebConfig:
     if public_url and not public_url.startswith(("https://", "http://localhost", "http://127.0.0.1")):
         raise SystemExit("PUBLIC_BASE_URL must start with https:// (customers enter card details there)")
     consent = os.getenv("CARD_CONSENT_TEXT", "").strip()
+    flag = lambda name, default: os.getenv(name, default).strip().lower() in ("1", "true", "yes", "on")
+    provider = os.getenv("PROMPT_PROVIDER", "paystack").strip().lower()
+    if provider not in ("paystack", "hubtel"):
+        raise SystemExit("PROMPT_PROVIDER must be paystack or hubtel")
+    charge_by = os.getenv("DEFAULT_CHARGE_BY", "momo").strip().lower()
+    if charge_by not in ("momo", "saved_first", "saved_only"):
+        raise SystemExit("DEFAULT_CHARGE_BY must be momo, saved_first or saved_only")
     return WebConfig(
+        hubtel_api_id=os.getenv("HUBTEL_API_ID", "").strip() or None,
+        hubtel_api_key=os.getenv("HUBTEL_API_KEY", "").strip() or None,
+        hubtel_account=os.getenv("HUBTEL_ACCOUNT_NUMBER", "").strip() or None,
+        hubtel_sandbox=flag("HUBTEL_SANDBOX", "false"),
+        hubtel_proxy=os.getenv("HUBTEL_PROXY_URL", "").strip() or None,
+        default_prompt_provider=provider,
+        default_autodebit=flag("MOMO_AUTODEBIT", "false"),
+        default_charge_by=charge_by,
         business_name=business,
         public_base_url=public_url,
         card_consent_text=consent,
