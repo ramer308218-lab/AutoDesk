@@ -93,7 +93,10 @@ def load_web_config() -> WebConfig:
         raise SystemExit("Set DASHBOARD_PASSWORD in .env to your own password (at least 10 characters)")
     domain = os.getenv("CUSTOMER_EMAIL_DOMAIN", "").strip().lstrip("@") or None
     business = os.getenv("BUSINESS_NAME", "").strip() or "Our business"
-    public_url = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/") or None
+    on_render = bool(os.getenv("RENDER"))
+    # On Render, the service's own https://<name>.onrender.com address is used unless you set one
+    public_url = (os.getenv("PUBLIC_BASE_URL", "").strip()
+                  or os.getenv("RENDER_EXTERNAL_URL", "").strip()).rstrip("/") or None
     if public_url and not public_url.startswith(("https://", "http://localhost", "http://127.0.0.1")):
         raise SystemExit("PUBLIC_BASE_URL must start with https:// (customers enter card details there)")
     consent = os.getenv("CARD_CONSENT_TEXT", "").strip()
@@ -115,8 +118,9 @@ def load_web_config() -> WebConfig:
         prompt_timeout_s=_int_setting("PROMPT_TIMEOUT_SECONDS", "300", 200, 3600),
         tz=ZoneInfo(os.getenv("TIMEZONE", "Africa/Accra").strip()),
         db_path=os.getenv("BULK_DB_PATH", "bulk.db").strip(),
-        host=os.getenv("WEB_HOST", "127.0.0.1").strip(),
-        port=_int_setting("WEB_PORT", "8000", 1, 65535),
+        host=os.getenv("WEB_HOST", "").strip() or ("0.0.0.0" if on_render else "127.0.0.1"),
+        # Render tells the app which port to use in PORT (default 10000)
+        port=_int_setting("PORT", os.getenv("WEB_PORT", "8000"), 1, 65535),
     )
 
 

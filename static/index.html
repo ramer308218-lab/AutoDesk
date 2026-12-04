@@ -3,280 +3,515 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Auto-debit dashboard</title>
+<meta name="robots" content="noindex, nofollow">
+<title>AutoDesk · Collections</title>
+<link rel="preload" href="/fonts/bricolage-grotesque-latin-opsz-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/hanken-grotesk-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/fonts/fonts.css">
 <style>
   :root {
-    --bg: #f4f5f7; --card: #fff; --line: #e3e6ea; --text: #1d232b; --muted: #6a7480;
-    --accent: #1f5fbf; --accent-soft: #e8f0fc;
-    --ok: #157a4a; --ok-soft: #e4f4ec; --bad: #b3261e; --bad-soft: #fbe9e7;
-    --warn: #9a6200; --warn-soft: #fdf2dc; --info: #1f5fbf; --info-soft: #e8f0fc;
-    --grey-soft: #eef0f2; --radius: 10px;
+    --canvas: #f2f4f1; --surface: #ffffff; --ink: #13261f; --muted: #5e6e66; --faint: #8a9992;
+    --line: #dce3de; --line-strong: #c5d0c9;
+    --forest: #0e4f38; --forest-hover: #0b4330; --forest-deep: #0a3a29; --forest-soft: #e3efe8;
+    --gold: #f4c430; --gold-soft: #fdf3d0;
+    --paid: #1f9d63; --wait: #2f6bff; --action: #8b5cf6; --fail: #e5484d; --expired: #e8892b; --skip: #9aa8a1;
+    --display: "Bricolage Grotesque", "Hanken Grotesk", system-ui, sans-serif;
+    --body: "Hanken Grotesk", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --r-panel: 22px; --r-control: 11px;
   }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-         background: var(--bg); color: var(--text); }
-  header { background: var(--card); border-bottom: 1px solid var(--line); padding: 12px 24px;
-           display: flex; align-items: center; gap: 14px; flex-wrap: wrap; position: sticky; top: 0; z-index: 5; }
-  header h1 { font-size: 17px; margin: 0; }
-  .mode { font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 99px; letter-spacing: .03em; }
-  .mode.test { background: var(--warn-soft); color: var(--warn); }
-  .mode.live { background: var(--bad); color: #fff; }
-  .hstat { color: var(--muted); font-size: 13px; margin-left: auto; display: flex; gap: 16px; flex-wrap: wrap; }
-  .hstat b { color: var(--text); font-weight: 600; }
-  main { max-width: 1280px; margin: 0 auto; padding: 20px 24px 60px; }
-  .grid { display: grid; grid-template-columns: minmax(340px, 5fr) 7fr; gap: 20px; align-items: start; }
-  @media (max-width: 900px) { .grid { grid-template-columns: minmax(0, 1fr); } header .hstat { margin-left: 0; } }
-  @media (max-width: 520px) { main { padding: 12px 10px 40px; } header { padding: 10px 12px; } .card { padding: 14px; } }
-  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; min-width: 0; }
-  .card h2 { font-size: 15px; margin: 0 0 14px; }
-  label { display: block; font-weight: 600; font-size: 13px; margin: 12px 0 5px; }
-  .hint { color: var(--muted); font-weight: 400; font-size: 12px; }
-  input[type=text], input[type=number], input[type=search], textarea {
-    width: 100%; font: inherit; padding: 8px 10px; border: 1px solid #cdd2d8; border-radius: 7px; background: #fff; }
-  textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; resize: vertical; min-height: 190px; }
-  input:focus, textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
-  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
-  .row > .grow { flex: 1; }
-  .inline-num { width: 70px !important; display: inline-block; padding: 5px 7px !important; }
-  button { white-space: nowrap; font: inherit; font-weight: 600; border-radius: 7px; padding: 8px 14px; cursor: pointer;
-           border: 1px solid #cdd2d8; background: #fff; color: var(--text); }
-  button:hover:not(:disabled) { border-color: #9aa3ad; }
-  button:disabled { opacity: .45; cursor: not-allowed; }
-  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
-  button.primary.live { background: var(--bad); border-color: var(--bad); }
-  button.danger { color: var(--bad); }
-  button.small { padding: 5px 10px; font-size: 13px; }
-  .filelabel { display: inline-block; margin: 0; font-weight: 600; padding: 5px 10px; font-size: 13px;
-               border: 1px solid #cdd2d8; border-radius: 7px; cursor: pointer; background: #fff; }
-  .filelabel input { display: none; }
-  .preview { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 14px; }
-  .preview.stale { opacity: .5; }
-  .big { display: flex; gap: 26px; margin-bottom: 10px; }
-  .big div span { display: block; color: var(--muted); font-size: 12px; }
-  .big div b { font-size: 22px; }
-  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
-  .chip { background: var(--grey-soft); border-radius: 99px; padding: 2px 10px; font-size: 12px; }
-  .note { font-size: 13px; color: var(--muted); margin: 6px 0; }
-  .problems { max-height: 180px; overflow: auto; border: 1px solid var(--line); border-radius: 7px; margin-top: 6px; }
-  table { width: 100%; border-collapse: collapse; }
-  th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--line); vertical-align: top; }
-  th { font-size: 12px; color: var(--muted); font-weight: 600; background: #fafbfc; position: sticky; top: 0; }
-  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
-  tr.clickable { cursor: pointer; }
-  tr.clickable:hover td { background: #f8f9fb; }
-  tr.selected td { background: var(--accent-soft) !important; }
-  .pill { display: inline-block; font-size: 12px; font-weight: 600; border-radius: 99px; padding: 1px 9px; white-space: nowrap; }
-  .s-paid { background: var(--ok-soft); color: var(--ok); }
-  .s-failed { background: var(--bad-soft); color: var(--bad); }
-  .s-expired { background: var(--warn-soft); color: var(--warn); }
-  .s-prompted, .s-sending, .s-running { background: var(--info-soft); color: var(--info); }
-  .s-queued, .s-paused, .s-skipped, .s-cancelled, .s-done { background: var(--grey-soft); color: #4b5560; }
-  .s-done { background: var(--ok-soft); color: var(--ok); }
-  .bar { height: 7px; background: var(--grey-soft); border-radius: 99px; overflow: hidden; display: flex; min-width: 90px; }
-  .bar i { display: block; height: 100%; }
-  .bar .b-paid { background: var(--ok); } .bar .b-bad { background: #d9776f; } .bar .b-other { background: #b8c0c8; }
-  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 14px 0; }
-  .tile { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
-  .tile span { display: block; font-size: 12px; color: var(--muted); }
-  .tile b { font-size: 19px; font-variant-numeric: tabular-nums; }
-  .tile small { color: var(--muted); }
-  .tabs { display: flex; gap: 4px; flex-wrap: wrap; margin: 6px 0 10px; }
-  .tabs button { border-radius: 99px; padding: 4px 12px; font-size: 13px; font-weight: 500; }
-  .tabs button.on { background: var(--text); color: #fff; border-color: var(--text); }
-  .scroll { overflow-x: auto; }
+  html, body { height: 100%; }
+  body { margin: 0; font: 15px/1.5 var(--body); color: var(--ink); background: var(--canvas);
+         -webkit-font-smoothing: antialiased; font-variant-numeric: tabular-nums; }
+  button, input, select, textarea { font: inherit; color: inherit; }
+  :focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+  [hidden] { display: none !important; }
+
+  /* ---------- shell ---------- */
+  .app { display: grid; grid-template-columns: 248px minmax(0, 1fr); min-height: 100vh; }
+  .rail { background: var(--forest-deep); color: #dcebe3; display: flex; flex-direction: column; padding: 22px 16px;
+          position: sticky; top: 0; height: 100vh; }
+  .brand { display: flex; align-items: center; gap: 10px; padding: 0 8px 26px; }
+  .mark { width: 34px; height: 34px; border-radius: 10px; background: var(--gold); display: grid; place-items: center; flex: none; }
+  .wordmark { font: 700 21px/1 var(--display); letter-spacing: -.02em; color: #fff; }
+  .nav { display: flex; flex-direction: column; gap: 4px; }
+  .nav button { display: flex; align-items: center; gap: 11px; width: 100%; border: none; background: none; color: #b9d0c4;
+                padding: 10px 12px; border-radius: 12px; font-weight: 600; cursor: pointer; text-align: left; }
+  .nav button:hover { background: rgba(255,255,255,.06); color: #fff; }
+  .nav button.on { background: rgba(255,255,255,.1); color: #fff; }
+  .nav .count { margin-left: auto; font-size: 12px; background: rgba(255,255,255,.12); padding: 1px 8px; border-radius: 99px; }
+  .rail-foot { margin-top: auto; display: flex; flex-direction: column; gap: 14px; }
+  .sys { border-top: 1px solid rgba(255,255,255,.1); padding: 16px 8px 0; display: grid; gap: 9px; font-size: 13px; }
+  .sys div { display: flex; justify-content: space-between; gap: 10px; }
+  .sys span { color: #93b2a3; }
+  .sys b { color: #fff; font-weight: 600; text-align: right; }
+  .mode { align-self: flex-start; margin-left: 8px; font-size: 12.5px; font-weight: 700; padding: 4px 11px; border-radius: 99px; }
+  .mode.test { background: var(--gold-soft); color: #7a5b00; }
+  .mode.live { background: var(--fail); color: #fff; }
+  .signout { border: 1px solid rgba(255,255,255,.18); background: none; color: #dcebe3; border-radius: 12px; padding: 9px 12px;
+             font-weight: 600; cursor: pointer; text-align: left; display: flex; align-items: center; gap: 9px; }
+  .signout:hover { background: rgba(255,255,255,.06); color: #fff; }
+  main { padding: 34px clamp(18px, 4vw, 48px) 80px; min-width: 0; }
+
+  /* ---------- page heading ---------- */
+  .page-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 18px; flex-wrap: wrap; margin-bottom: 22px; }
+  h1 { font: 700 clamp(30px, 3.4vw, 40px)/1.05 var(--display); letter-spacing: -.03em; margin: 0; }
+  .sub { margin: 6px 0 0; color: var(--muted); max-width: 60ch; }
+
+  /* ---------- buttons ---------- */
+  .btn { border: 1px solid var(--line-strong); background: var(--surface); border-radius: var(--r-control); padding: 9px 15px;
+         font-weight: 650; cursor: pointer; display: inline-flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .btn:hover:not(:disabled) { border-color: var(--muted); }
+  .btn:disabled { opacity: .45; cursor: not-allowed; }
+  .btn.primary { background: var(--forest); border-color: var(--forest); color: #fff; }
+  .btn.primary:hover:not(:disabled) { background: var(--forest-hover); }
+  .btn.primary.live { background: var(--fail); border-color: var(--fail); }
+  .btn.danger { color: var(--fail); }
+  .btn.small { padding: 6px 11px; font-size: 13.5px; border-radius: 9px; }
+  .btn.big { padding: 12px 18px; font-size: 15.5px; }
+
+  /* ---------- collection strip ---------- */
+  .strip { display: flex; gap: 10px; overflow-x: auto; padding: 2px 2px 14px; margin-bottom: 8px; scrollbar-width: thin; }
+  .chip-batch { flex: none; min-width: 190px; max-width: 240px; text-align: left; border: 1px solid var(--line); background: var(--surface);
+                border-radius: 16px; padding: 12px 14px 11px; cursor: pointer; display: grid; gap: 6px; }
+  .chip-batch:hover { border-color: var(--line-strong); }
+  .chip-batch.on { border-color: var(--forest); box-shadow: 0 0 0 1px var(--forest) inset; }
+  .chip-batch .t { font-weight: 650; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip-batch .m { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--muted); gap: 8px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 6px; vertical-align: 1px; background: var(--skip); }
+  .dot.running { background: var(--wait); } .dot.done { background: var(--paid); } .dot.paused { background: var(--expired); }
+  .dot.cancelled { background: var(--skip); }
+  .mini { height: 4px; border-radius: 99px; background: var(--line); overflow: hidden; display: flex; }
+  .mini i { display: block; height: 100%; }
+
+  /* ---------- collection meter (the hero) ---------- */
+  .meter { background: var(--forest-deep); color: #e6f1eb; border-radius: var(--r-panel); padding: 26px clamp(18px, 3vw, 34px) 24px;
+           position: relative; overflow: hidden; }
+  .meter::after { content: ""; position: absolute; right: -120px; top: -160px; width: 420px; height: 420px; border-radius: 50%;
+                  background: radial-gradient(closest-side, rgba(244,196,48,.16), transparent); pointer-events: none; }
+  .meter-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; position: relative; z-index: 1; }
+  .meter-title { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+  .meter h2 { font: 650 21px/1.2 var(--display); margin: 0; letter-spacing: -.01em; color: #fff; }
+  .meter .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  .meter .btn { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.16); color: #fff; }
+  .meter .btn:hover:not(:disabled) { background: rgba(255,255,255,.14); border-color: rgba(255,255,255,.3); }
+  .meter .btn.danger { color: #ffb3b5; }
+  .amount { margin: 22px 0 18px; display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 14px; position: relative; z-index: 1; }
+  .amount .fig { font: 750 clamp(44px, 6.4vw, 76px)/.95 var(--display); letter-spacing: -.045em; color: var(--gold); white-space: nowrap; }
+  .amount .cur { font-size: .42em; letter-spacing: 0; vertical-align: .9em; margin-right: .12em; font-weight: 650; }
+  .amount .dec { font-size: .45em; letter-spacing: -.01em; }
+  .amount .of { color: #a9c6b8; font-size: 15.5px; }
+  .amount .of b { color: #fff; font-weight: 650; }
+  .flow { height: 18px; border-radius: 99px; background: rgba(255,255,255,.08); display: flex; overflow: hidden; gap: 2px; position: relative; z-index: 1; }
+  .flow i { display: block; height: 100%; width: 0; transition: width .9s cubic-bezier(.2,.8,.2,1); }
+  .seg-paid { background: var(--paid); } .seg-wait { background: var(--wait); } .seg-action { background: var(--action); }
+  .seg-fail { background: var(--fail); } .seg-expired { background: var(--expired); }
+  .seg-skip { background: repeating-linear-gradient(135deg, #9aa8a1 0 4px, #7f8d86 4px 8px); }
+  .seg-wait { background-image: linear-gradient(90deg, var(--wait) 0%, #7aa2ff 50%, var(--wait) 100%); background-size: 200% 100%;
+              animation: pulse 1.8s linear infinite; }
+  @keyframes pulse { to { background-position: -200% 0; } }
+  .legend { display: flex; flex-wrap: wrap; gap: 10px 26px; margin: 16px 0 0; position: relative; z-index: 1; }
+  .legend div { display: flex; align-items: baseline; gap: 8px; }
+  .legend dt { color: #a9c6b8; font-size: 13px; display: flex; align-items: center; gap: 7px; }
+  .legend dt i { width: 9px; height: 9px; border-radius: 3px; display: inline-block; }
+  .legend dd { margin: 0; font: 650 17px/1 var(--display); color: #fff; }
+
+  /* ---------- table ---------- */
+  .tools { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin: 26px 0 12px; }
+  .seg { display: flex; flex-wrap: wrap; gap: 4px; background: #e6ebe7; padding: 4px; border-radius: 13px; }
+  .seg button { border: none; background: none; padding: 6px 12px; border-radius: 9px; font-weight: 600; font-size: 13.5px; color: var(--muted); cursor: pointer; }
+  .seg button:hover { color: var(--ink); }
+  .seg button.on { background: var(--surface); color: var(--ink); box-shadow: 0 1px 2px rgba(19,38,31,.12); }
+  .search { position: relative; }
+  .search input { width: min(320px, 80vw); padding: 9px 12px 9px 36px; border: 1px solid var(--line-strong); border-radius: var(--r-control); background: var(--surface); }
+  .search svg { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--faint); }
+  .table-wrap { background: var(--surface); border: 1px solid var(--line); border-radius: 18px; overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; min-width: 760px; }
+  th { text-align: left; font-size: 12.5px; font-weight: 600; color: var(--muted); padding: 12px 14px; border-bottom: 1px solid var(--line); background: #f8faf8; }
+  td { padding: 12px 14px; border-bottom: 1px solid #edf1ee; vertical-align: top; }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:hover td { background: #fafcfa; }
+  .num { text-align: right; }
   .muted { color: var(--muted); }
-  .msg { color: var(--muted); font-size: 13px; max-width: 320px; }
-  .empty { color: var(--muted); padding: 22px; text-align: center; }
-  #detail { margin-top: 20px; }
-  .detail-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
-  .detail-head h2 { margin: 0; }
-  .detail-head .actions { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
-  .pager { display: flex; align-items: center; gap: 10px; justify-content: flex-end; margin-top: 10px; }
-  #toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: #1d232b; color: #fff;
-           padding: 10px 16px; border-radius: 8px; font-size: 14px; display: none; max-width: 90vw; z-index: 20; }
-  #toast.err { background: var(--bad); }
-  nav.views { display: flex; gap: 4px; }
-  nav.views button { border: none; background: none; padding: 6px 12px; border-radius: 7px; color: var(--muted); }
-  nav.views button.on { background: var(--grey-soft); color: var(--text); }
-  select { font: inherit; padding: 8px 10px; border: 1px solid #cdd2d8; border-radius: 7px; background: #fff; width: 100%; }
-  .s-action { background: #f3e8fd; color: #6b2fa3; }
-  .linkbox { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
-  .linkbox input { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; background: #fafbfc; }
-  details summary { cursor: pointer; font-weight: 600; }
-  .stack > * + * { margin-top: 20px; }
-  .warnbox { background: var(--warn-soft); color: #6b4500; border-radius: 8px; padding: 9px 12px; font-size: 13px; margin-top: 10px; }
+  .msg { color: var(--muted); font-size: 13.5px; max-width: 340px; }
+  .who b { font-weight: 600; display: block; }
+  .who span { color: var(--muted); font-size: 13px; }
+  .pill { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 650; border-radius: 99px; padding: 3px 10px; white-space: nowrap; }
+  .pill::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+  .s-paid, .s-done { background: #e2f4ea; color: #157a4a; }
+  .s-prompted, .s-sending, .s-running { background: #e7eeff; color: #2457d6; }
+  .s-action { background: #f0e9ff; color: #6d3fd8; }
+  .s-failed { background: #fde8e8; color: #c4252a; }
+  .s-expired, .s-paused { background: #fdefe0; color: #a85a10; }
+  .s-queued, .s-skipped, .s-cancelled { background: #edf1ee; color: #56655e; }
+  .meter .pill { background: rgba(255,255,255,.12); color: #fff; }
+  .pager { display: flex; align-items: center; justify-content: flex-end; gap: 10px; margin-top: 12px; color: var(--muted); font-size: 13.5px; }
+  .empty { color: var(--muted); text-align: center; padding: 34px 16px; }
+
+  /* ---------- empty state ---------- */
+  .welcome { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-panel); padding: clamp(26px, 5vw, 56px);
+             display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 32px; align-items: center; }
+  .welcome h2 { font: 700 clamp(26px, 3vw, 34px)/1.1 var(--display); letter-spacing: -.025em; margin: 0 0 10px; }
+  .welcome p { color: var(--muted); margin: 0 0 22px; max-width: 46ch; }
+  .welcome ol { margin: 0; padding: 0; list-style: none; display: grid; gap: 14px; counter-reset: s; }
+  .welcome li { display: grid; grid-template-columns: 34px 1fr; gap: 12px; align-items: start; counter-increment: s; }
+  .welcome li::before { content: counter(s); width: 34px; height: 34px; border-radius: 50%; background: var(--forest-soft); color: var(--forest);
+                        display: grid; place-items: center; font: 700 15px var(--display); }
+  .welcome li b { display: block; }
+  .welcome li span { color: var(--muted); font-size: 14px; }
+  @media (max-width: 760px) { .welcome { grid-template-columns: 1fr; } }
+
+  /* ---------- panels (saved cards) ---------- */
+  .panel { background: var(--surface); border: 1px solid var(--line); border-radius: var(--r-panel); padding: 22px; }
+  .panel h2 { font: 650 19px/1.2 var(--display); margin: 0 0 6px; letter-spacing: -.01em; }
+  .linkpanel { background: var(--forest-deep); color: #e6f1eb; border-radius: var(--r-panel); padding: 24px clamp(18px, 3vw, 30px);
+               display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px 26px; align-items: center; margin-bottom: 18px; }
+  .linkpanel h2 { font: 650 21px/1.2 var(--display); margin: 0 0 6px; color: #fff; }
+  .linkpanel p { margin: 0; color: #a9c6b8; max-width: 62ch; font-size: 14.5px; }
+  .linkpanel p b { color: var(--gold); }
+  .linkrow { grid-column: 1 / -1; display: flex; gap: 8px; flex-wrap: wrap; }
+  .linkrow input { flex: 1; min-width: 220px; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.18); color: #fff;
+                   border-radius: var(--r-control); padding: 10px 12px; }
+  .linkpanel .btn { background: rgba(255,255,255,.08); border-color: rgba(255,255,255,.18); color: #fff; }
+  .linkpanel .btn.gold { background: var(--gold); border-color: var(--gold); color: var(--forest-deep); }
+  .linkpanel .note { grid-column: 1 / -1; background: rgba(244,196,48,.12); color: #f7dd8a; border-radius: 12px; padding: 11px 14px; font-size: 14px; }
+  .cardline { display: inline-flex; align-items: center; gap: 8px; }
+  .cardline svg { color: var(--forest); }
+
+  /* ---------- drawer ---------- */
+  .scrim { position: fixed; inset: 0; background: rgba(10,30,22,.36); z-index: 30; opacity: 0; transition: opacity .2s; }
+  .scrim.show { opacity: 1; }
+  .drawer { position: fixed; top: 0; right: 0; height: 100%; width: min(560px, 100vw); background: var(--surface); z-index: 31;
+            transform: translateX(100%); transition: transform .28s cubic-bezier(.2,.8,.2,1), visibility 0s linear .28s;
+            display: flex; flex-direction: column; visibility: hidden; }
+  .drawer.show { transform: none; visibility: visible; transition: transform .28s cubic-bezier(.2,.8,.2,1);
+                 box-shadow: -24px 0 60px rgba(10,30,22,.18); }
+  .drawer header { display: flex; justify-content: space-between; align-items: center; padding: 22px 26px 14px; }
+  .drawer header h2 { font: 700 24px/1.1 var(--display); letter-spacing: -.02em; margin: 0; }
+  .x { border: none; background: #eef2ef; width: 36px; height: 36px; border-radius: 50%; cursor: pointer; display: grid; place-items: center; }
+  .x:hover { background: #e2e8e4; }
+  .drawer .body { padding: 6px 26px 26px; overflow-y: auto; flex: 1; }
+  .drawer footer { padding: 16px 26px 22px; border-top: 1px solid var(--line); display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  label.f { display: block; font-weight: 650; font-size: 14px; margin: 16px 0 6px; }
+  label.f .h { color: var(--muted); font-weight: 400; }
+  .in { width: 100%; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: var(--r-control); background: var(--surface); }
+  .in:focus { outline: none; border-color: var(--forest); box-shadow: 0 0 0 3px var(--forest-soft); }
+  textarea.in { min-height: 200px; resize: vertical; line-height: 1.6; }
+  .row2 { display: grid; grid-template-columns: 1fr 160px; gap: 12px; }
+  .hint { color: var(--muted); font-size: 13px; margin-top: 6px; display: flex; justify-content: space-between; gap: 6px 14px; align-items: center; flex-wrap: wrap; }
+  .hint .tools-inline { display: flex; gap: 14px; align-items: center; white-space: nowrap; }
+  .upload { color: var(--forest); font-weight: 650; cursor: pointer; display: inline-flex; gap: 6px; align-items: center; }
+  .upload input { display: none; }
+  .choice { display: grid; gap: 8px; }
+  .choice label { display: grid; grid-template-columns: 20px 1fr; gap: 10px; align-items: start; border: 1px solid var(--line); border-radius: 13px;
+                  padding: 12px 14px; cursor: pointer; }
+  .choice label:hover { border-color: var(--line-strong); }
+  .choice label:has(input:checked) { border-color: var(--forest); background: #f4f9f6; }
+  .choice input { margin-top: 3px; accent-color: var(--forest); }
+  .choice b { display: block; font-weight: 650; }
+  .choice span { color: var(--muted); font-size: 13.5px; }
+  .skip { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; margin-top: 16px; flex-wrap: wrap; }
+  .skip input { width: 72px; padding: 6px 8px; }
+  .preview { margin-top: 20px; border-radius: 16px; background: #f5f8f6; border: 1px solid var(--line); padding: 18px; }
+  .preview.stale { opacity: .45; }
+  .bigline { display: flex; gap: 28px; flex-wrap: wrap; align-items: baseline; }
+  .bigline div span { display: block; color: var(--muted); font-size: 13px; }
+  .bigline b { font: 700 28px/1.1 var(--display); letter-spacing: -.02em; }
+  .bigline .gold { color: var(--forest); }
+  .tags { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 0; }
+  .tag { background: var(--surface); border: 1px solid var(--line); border-radius: 99px; padding: 3px 11px; font-size: 13px; }
+  .tag b { font-weight: 700; margin-left: 4px; }
+  .notes { margin: 12px 0 0; padding-left: 18px; color: var(--muted); font-size: 13.5px; }
+  .problems { margin-top: 12px; max-height: 190px; overflow: auto; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+  .problems table { min-width: 0; font-size: 13px; }
+  .problems td, .problems th { padding: 7px 10px; }
+  .warn { margin-top: 12px; background: #fde8e8; color: #9f1d22; border-radius: 12px; padding: 10px 13px; font-size: 14px; }
+
+  /* ---------- modal + toast ---------- */
+  .modal { position: fixed; inset: 0; z-index: 40; display: grid; place-items: center; padding: 20px; background: rgba(10,30,22,.4); }
+  .modal .box { background: var(--surface); border-radius: 20px; padding: 26px; width: min(440px, 100%); box-shadow: 0 30px 80px rgba(10,30,22,.3); }
+  .modal h3 { font: 700 21px/1.2 var(--display); margin: 0 0 8px; letter-spacing: -.01em; }
+  .modal p { color: var(--muted); margin: 0 0 20px; white-space: pre-line; }
+  .modal .acts { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
+  #toast { position: fixed; left: 50%; bottom: 26px; transform: translate(-50%, 20px); background: var(--ink); color: #fff; padding: 11px 18px;
+           border-radius: 99px; font-weight: 600; font-size: 14.5px; opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s;
+           z-index: 50; max-width: 92vw; }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
+  #toast.err { background: var(--fail); }
+
+  /* ---------- responsive ---------- */
+  @media (max-width: 900px) {
+    .app { grid-template-columns: 1fr; }
+    .rail { position: sticky; top: 0; z-index: 20; height: auto; display: grid; grid-template-columns: 1fr auto;
+            grid-template-areas: "brand foot" "nav nav"; align-items: center; padding: 10px 12px 8px; gap: 8px 10px; }
+    .brand { grid-area: brand; padding: 0 2px; }
+    .wordmark { font-size: 18px; }
+    .nav { grid-area: nav; flex-direction: row; }
+    .nav button { padding: 8px 10px; flex: 1; justify-content: center; }
+    .rail-foot { grid-area: foot; margin: 0; flex-direction: row; align-items: center; gap: 8px; }
+    .signout { padding: 7px 9px; }
+    .sys { display: none; }
+    .mode { margin: 0; }
+    .signout span { display: none; }
+    main { padding-top: 22px; }
+    .row2 { grid-template-columns: 1fr; }
+  }
+  .lbl-short { display: none; }
+  @media (max-width: 560px) { .lbl-long { display: none; } .lbl-short { display: inline; } .linkpanel { grid-template-columns: 1fr; } }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { transition: none !important; animation: none !important; }
+  }
 </style>
 </head>
 <body>
-<header>
-  <h1>Auto-debit</h1>
-  <span id="mode" class="mode test">TEST</span>
-  <nav class="views">
-    <button id="nav-bulk" class="on">Bulk debits</button>
-    <button id="nav-cards">Saved cards <span id="nav-cards-n" class="muted"></span></button>
-  </nav>
-  <div class="hstat">
-    <span>Waiting for approval: <b id="h-open">0</b></span>
-    <span>Pace: <b id="h-pace">–</b>/min</span>
-    <span>Webhook: <b id="h-hook">–</b></span>
-  </div>
-</header>
+<div class="app">
+  <aside class="rail">
+    <div class="brand">
+      <span class="mark" aria-hidden="true">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#0a3a29" stroke-width="2.6" stroke-linecap="round"><path d="M4 7h16M4 12h10M4 17h6"/></svg>
+      </span>
+      <span class="wordmark">AutoDesk</span>
+    </div>
+    <nav class="nav" aria-label="Main">
+      <button id="nav-bulk" class="on">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h18M3 12h12M3 18h7"/><circle cx="19" cy="17" r="3"/></svg>
+        Collections
+      </button>
+      <button id="nav-cards">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M2.5 10h19M6.5 15h4"/></svg>
+        <span><span class="lbl-long">Saved cards</span><span class="lbl-short">Cards</span></span> <span class="count" id="nav-cards-n" hidden></span>
+      </button>
+    </nav>
+    <div class="rail-foot">
+      <div class="sys" aria-label="System status">
+        <div><span>Waiting for PIN</span><b id="h-open">0</b></div>
+        <div><span>Sending pace</span><b id="h-pace">–</b></div>
+        <div><span>Paystack updates</span><b id="h-hook">–</b></div>
+      </div>
+      <span id="mode" class="mode test">Test mode</span>
+      <button id="signout" class="signout" title="Sign out">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 17l5-5-5-5M15 12H3"/></svg>
+        <span>Sign out</span>
+      </button>
+    </div>
+  </aside>
 
-<main>
- <div id="view-bulk">
-  <div class="grid">
-    <section class="card">
-      <h2>New batch</h2>
-      <div class="row">
-        <div class="grow"><label for="name">Batch name <span class="hint">optional</span></label>
-          <input id="name" type="text" maxlength="80" placeholder="e.g. December dues"></div>
-        <div style="width:150px"><label for="amount">Amount for everyone</label>
-          <input id="amount" type="text" inputmode="decimal" placeholder="GH₵ e.g. 30"></div>
+  <main>
+    <!-- ======================= COLLECTIONS ======================= -->
+    <section id="view-bulk">
+      <div class="page-head">
+        <div>
+          <h1>Collections</h1>
+          <p class="sub">Charge a list of customers by MoMo prompt or saved card, and watch every payment come in.</p>
+        </div>
+        <button id="open-new" class="btn primary big">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+          New collection
+        </button>
       </div>
-      <label for="numbers">Numbers <span class="hint">one per line. After the number you can add an amount, network, email or name, separated by commas</span></label>
-      <textarea id="numbers" spellcheck="false" placeholder="0241234567&#10;0201234567, 50&#10;0551234987, 30, Ama Mensah&#10;+233 26 123 4567, airteltigo"></textarea>
-      <div class="row" style="margin-top:6px">
-        <label class="filelabel">Upload CSV / TXT<input id="file" type="file" accept=".csv,.txt,text/csv,text/plain"></label>
-        <span id="linecount" class="muted" style="font-size:13px">0 lines</span>
+
+      <div id="welcome" class="welcome" hidden>
+        <div>
+          <h2>Start your first collection</h2>
+          <p>Paste your customers' numbers, check the list, and AutoDesk sends each one a payment prompt at a steady pace. Nothing is charged until you press Start.</p>
+          <button class="btn primary big" data-open-new>New collection</button>
+        </div>
+        <ol>
+          <li><div><b>Add numbers</b><span>Paste them or upload a CSV, with an amount for everyone or per customer.</span></div></li>
+          <li><div><b>Check the list</b><span>Duplicates, bad numbers and recent payers are taken out before anything is sent.</span></div></li>
+          <li><div><b>Start and watch</b><span>Each customer approves with their PIN, or their saved card is charged directly.</span></div></li>
+        </ol>
       </div>
-      <label for="chargeby">Charge by</label>
-      <select id="chargeby">
-        <option value="momo">MoMo prompt (customer approves with PIN)</option>
-        <option value="card_first">Saved card if they have one, otherwise MoMo prompt</option>
-        <option value="card_only">Saved card only (skip numbers without a card)</option>
-      </select>
-      <div class="note" style="margin-top:12px">
-        Skip numbers that already paid in the last
-        <input id="skiphours" class="inline-num" type="number" min="0" value="24"> hours
-      </div>
-      <div class="row" style="margin-top:12px">
-        <button id="check" class="primary">Check list</button>
-        <span class="hint">Nothing is charged until you press Start.</span>
-      </div>
-      <div id="preview" class="preview" hidden></div>
+
+      <div id="strip" class="strip" role="list" aria-label="Collections"></div>
+
+      <section id="detail" hidden>
+        <div class="meter">
+          <div class="meter-top">
+            <div class="meter-title">
+              <h2 id="d-title"></h2>
+              <span id="d-status" class="pill"></span>
+            </div>
+            <div class="actions">
+              <button id="d-pause" class="btn small">Pause</button>
+              <button id="d-retry" class="btn small">Retry failed</button>
+              <button id="d-export" class="btn small">Download CSV</button>
+              <button id="d-cancel" class="btn small danger">Cancel collection</button>
+            </div>
+          </div>
+          <div class="amount">
+            <span class="fig" id="d-paid"></span>
+            <span class="of">collected of <b id="d-total"></b></span>
+          </div>
+          <div class="flow" id="d-flow" role="img"></div>
+          <dl class="legend" id="d-legend"></dl>
+        </div>
+
+        <div class="tools">
+          <div class="seg" id="d-tabs" role="tablist" aria-label="Filter customers"></div>
+          <label class="search">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+            <input id="d-search" type="search" placeholder="Search number, name or reference" aria-label="Search customers">
+          </label>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th class="num">Line</th><th>Customer</th><th>Charged by</th><th class="num">Amount</th><th>Status</th><th>Details</th><th class="num">Try</th></tr></thead>
+            <tbody id="d-items"></tbody>
+          </table>
+        </div>
+        <div class="pager">
+          <span id="d-range"></span>
+          <button id="d-prev" class="btn small">Previous</button>
+          <button id="d-next" class="btn small">Next</button>
+        </div>
+      </section>
     </section>
 
-    <section class="card">
-      <h2>Batches</h2>
-      <div class="scroll">
+    <!-- ======================= SAVED CARDS ======================= -->
+    <section id="view-cards" hidden>
+      <div class="page-head">
+        <div>
+          <h1>Saved cards</h1>
+          <p class="sub">Customers with a saved card are charged automatically, with no prompt and no PIN.</p>
+        </div>
+        <button id="open-import" class="btn big">Import cards</button>
+      </div>
+
+      <div class="linkpanel">
+        <div>
+          <h2>Card sign-up link</h2>
+          <p>Send this to customers by SMS, WhatsApp or email. They agree to be charged and pay <b id="c-verify">GH₵0.10</b> once by card<span id="c-refund">, which is refunded straight away</span>. Their card is then saved here.</p>
+        </div>
+        <div id="c-linkwrap" class="linkrow">
+          <input id="c-link" type="text" readonly aria-label="Card sign-up link">
+          <button id="c-copy" class="btn gold">Copy link</button>
+          <button id="c-rotate" class="btn" title="The current link stops working">New link</button>
+        </div>
+        <div id="c-nolink" class="note" hidden>Set PUBLIC_BASE_URL on the server to the https address customers can reach, then restart. Importing cards works without it.</div>
+      </div>
+
+      <div class="tools" style="margin-top:6px">
+        <h2 style="font:650 19px/1.2 var(--display);margin:0">All saved cards <span id="c-total" class="muted" style="font-weight:500"></span></h2>
+        <label class="search">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="c-search" type="search" placeholder="Search name, number, email or last 4 digits" aria-label="Search saved cards">
+        </label>
+      </div>
+      <div class="table-wrap">
         <table>
-          <thead><tr><th>#</th><th>Name</th><th>Status</th><th>Progress</th><th class="num">Paid</th><th class="num">Total</th></tr></thead>
-          <tbody id="batches"><tr><td colspan="6" class="empty">No batches yet.</td></tr></tbody>
+          <thead><tr><th>Customer</th><th>Email</th><th>Card</th><th>Expires</th><th>Added by</th><th>Saved</th><th></th></tr></thead>
+          <tbody id="c-rows"></tbody>
         </table>
       </div>
-    </section>
-  </div>
-
-  <section id="detail" class="card" hidden>
-    <div class="detail-head">
-      <h2 id="d-title"></h2>
-      <span id="d-status" class="pill"></span>
-      <div class="actions">
-        <button id="d-pause" class="small">Pause</button>
-        <button id="d-retry" class="small">Retry failed</button>
-        <button id="d-cancel" class="small danger">Cancel</button>
-        <button id="d-export" class="small">Download CSV</button>
+      <div class="pager">
+        <span id="c-range"></span>
+        <button id="c-prev" class="btn small">Previous</button>
+        <button id="c-next" class="btn small">Next</button>
       </div>
-    </div>
-    <div class="tiles" id="d-tiles"></div>
-    <div class="row">
-      <div class="tabs" id="d-tabs"></div>
-      <div class="grow"></div>
-      <input id="d-search" type="search" placeholder="Search number, name or reference" style="max-width:280px">
-    </div>
-    <div class="scroll">
-      <table>
-        <thead><tr><th class="num">Line</th><th>Number</th><th>Name</th><th>Charged by</th><th class="num">Amount</th><th>Status</th><th>Details</th><th class="num">Try</th></tr></thead>
-        <tbody id="d-items"></tbody>
-      </table>
-    </div>
-    <div class="pager">
-      <span id="d-range" class="muted"></span>
-      <button id="d-prev" class="small">‹ Prev</button>
-      <button id="d-next" class="small">Next ›</button>
-    </div>
-  </section>
- </div>
+    </section>
+  </main>
+</div>
 
- <div id="view-cards" class="stack" hidden>
-  <section class="card">
-    <h2>Card sign-up link</h2>
-    <p class="note" style="margin-top:0">Send this link to customers (SMS, WhatsApp, email). They enter their details, agree,
-      and pay <b id="c-verify">GH₵0.10</b> once by card to confirm it<span id="c-refund">, which is refunded automatically</span>.
-      Their card is then saved, and batches set to <i>Saved card</i> charge it without a prompt.</p>
-    <div id="c-linkwrap" class="linkbox">
-      <input id="c-link" type="text" readonly>
-      <button id="c-copy" class="small">Copy</button>
-      <button id="c-rotate" class="small" title="The old link stops working">New link</button>
+<!-- ======================= NEW COLLECTION DRAWER ======================= -->
+<div class="scrim" id="scrim" hidden></div>
+<aside class="drawer" id="drawer-new" role="dialog" aria-modal="true" aria-labelledby="new-title" aria-hidden="true">
+  <header><h2 id="new-title">New collection</h2><button class="x" data-close aria-label="Close"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
+  <div class="body">
+    <div class="row2">
+      <div><label class="f" for="name">Name <span class="h">optional</span></label><input id="name" class="in" type="text" maxlength="80" placeholder="December dues"></div>
+      <div><label class="f" for="amount">Amount for everyone</label><input id="amount" class="in" type="text" inputmode="decimal" placeholder="GH₵ 30"></div>
     </div>
-    <div id="c-nolink" class="warnbox" hidden>To use the sign-up link, set <b>PUBLIC_BASE_URL</b> in .env to the
-      https address where customers can reach this server, then restart. You can still import saved cards below.</div>
-  </section>
+    <label class="f" for="numbers">Customers <span class="h">one per line</span></label>
+    <textarea id="numbers" class="in" spellcheck="false" placeholder="0241234567&#10;0201234567, 50&#10;0551234987, 30, Ama Mensah&#10;+233 26 123 4567, airteltigo"></textarea>
+    <div class="hint">
+      <span>After the number you can add an amount, network, email or name.</span>
+      <span class="tools-inline"><span id="linecount">0 lines</span>
+        <label class="upload"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>Upload CSV<input id="file" type="file" accept=".csv,.txt,text/csv,text/plain"></label></span>
+    </div>
 
-  <section class="card">
-    <div class="row">
-      <h2 style="margin:0">Saved cards <span id="c-total" class="muted"></span></h2>
-      <div class="grow"></div>
-      <input id="c-search" type="search" placeholder="Search name, number, email or last 4 digits" style="max-width:300px">
+    <label class="f">Charge by</label>
+    <div class="choice" id="chargeby-group">
+      <label><input type="radio" name="chargeby" value="momo" checked><div><b>MoMo prompt</b><span>Every customer approves on their phone with their PIN.</span></div></label>
+      <label><input type="radio" name="chargeby" value="card_first"><div><b>Saved card first</b><span>Customers with a saved card are charged directly; everyone else gets a MoMo prompt.</span></div></label>
+      <label><input type="radio" name="chargeby" value="card_only"><div><b>Saved card only</b><span>Only customers with a saved card are charged; the rest are skipped.</span></div></label>
     </div>
-    <div class="scroll" style="margin-top:12px">
-      <table>
-        <thead><tr><th>Name</th><th>Number</th><th>Email</th><th>Card</th><th>Bank</th><th>Expires</th><th>Added by</th><th>Saved</th><th></th></tr></thead>
-        <tbody id="c-rows"></tbody>
-      </table>
-    </div>
-    <div class="pager">
-      <span id="c-range" class="muted"></span>
-      <button id="c-prev" class="small">‹ Prev</button>
-      <button id="c-next" class="small">Next ›</button>
-    </div>
-  </section>
+    <div class="skip">Skip anyone who already paid in the last <input id="skiphours" class="in" type="number" min="0" value="24" aria-label="Hours"> hours</div>
 
-  <section class="card">
-    <details>
-      <summary>Import cards your system already saved</summary>
-      <p class="note">If your website or app already keeps Paystack saved-card codes, paste them here, one customer per line:
-        <code>phone, email, AUTH_code, name</code>. The email must be the one the card was saved with.</p>
-      <textarea id="c-import" spellcheck="false" style="min-height:120px" placeholder="0241234567, ama@example.com, AUTH_72btv547, Ama Mensah"></textarea>
-      <div class="row" style="margin-top:8px"><button id="c-import-btn" class="primary">Import</button><span id="c-import-result" class="note"></span></div>
-    </details>
-  </section>
- </div>
-</main>
-<div id="toast"></div>
+    <div id="preview" class="preview" hidden></div>
+  </div>
+  <footer>
+    <button id="check" class="btn">Check list</button>
+    <button id="start" class="btn primary" disabled>Start collection</button>
+    <button id="later" class="btn" disabled>Save as paused</button>
+  </footer>
+</aside>
+
+<!-- ======================= IMPORT DRAWER ======================= -->
+<aside class="drawer" id="drawer-import" role="dialog" aria-modal="true" aria-labelledby="import-title" aria-hidden="true">
+  <header><h2 id="import-title">Import saved cards</h2><button class="x" data-close aria-label="Close"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button></header>
+  <div class="body">
+    <p class="muted" style="margin-top:0">If your website or app already keeps Paystack saved-card codes, paste them here, one customer per line: phone, email, AUTH code, name. The email must be the one the card was saved with.</p>
+    <label class="f" for="c-import">Cards</label>
+    <textarea id="c-import" class="in" spellcheck="false" placeholder="0241234567, ama@example.com, AUTH_72btv547, Ama Mensah"></textarea>
+    <div id="c-import-result" class="hint"></div>
+  </div>
+  <footer><button id="c-import-btn" class="btn primary">Import cards</button></footer>
+</aside>
+
+<div id="modal" class="modal" hidden role="alertdialog" aria-modal="true" aria-labelledby="m-title">
+  <div class="box"><h3 id="m-title"></h3><p id="m-body"></p><div class="acts"><button id="m-no" class="btn">Go back</button><button id="m-yes" class="btn primary"></button></div></div>
+</div>
+<div id="toast" role="status" aria-live="polite"></div>
 
 <script>
 const $ = (id) => document.getElementById(id);
 const fmt = (n) => Number(n || 0).toLocaleString("en-GH");
-const STATUS_TEXT = { queued: "Queued", sending: "Sending", prompted: "Waiting for PIN", paid: "Paid",
-  failed: "Failed", expired: "Expired", action: "Needs bank check", skipped: "Skipped", cancelled: "Cancelled",
-  running: "Running", paused: "Paused", done: "Done" };
-const TABS = [["", "All"], ["queued", "Queued"], ["open", "Waiting for customer"], ["paid", "Paid"],
-  ["problem", "Failed / expired"], ["skipped", "Skipped"], ["cancelled", "Cancelled"]];
+const STATUS_TEXT = { queued: "Queued", sending: "Sending", prompted: "Waiting for PIN", action: "Needs bank check", paid: "Paid",
+  failed: "Failed", expired: "Expired", skipped: "Skipped", cancelled: "Cancelled", running: "Running", paused: "Paused", done: "Finished" };
+const TABS = [["", "All"], ["queued", "Queued"], ["open", "Waiting"], ["paid", "Paid"], ["problem", "Failed or expired"],
+  ["skipped", "Skipped"], ["cancelled", "Cancelled"]];
 
-let state = { live: false, checked: null, selected: null, tab: "", page: 1, search: "" };
+let state = { live: false, checked: null, selected: null, tab: "", page: 1, search: "", lastPaid: null };
+let view = "bulk";
 
 function el(tag, props = {}, ...kids) {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
     if (k === "class") node.className = v;
     else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
-    else if (v !== undefined && v !== null) node.setAttribute(k, v);
+    else if (v !== undefined && v !== null && v !== false) node.setAttribute(k, v === true ? "" : v);
   }
-  for (const kid of kids.flat()) if (kid !== null && kid !== undefined)
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined && kid !== false)
     node.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
   return node;
 }
+const CARD_SVG = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><rect x="2.5" y="5" width="19" height="14" rx="3"/><path d="M2.5 10h19"/></svg>';
+function icon(svg) { const s = document.createElement("span"); s.innerHTML = svg; s.style.display = "inline-flex"; return s; }
 const pill = (status) => el("span", { class: "pill s-" + status }, STATUS_TEXT[status] || status);
 
 function toast(text, isError = false) {
   const t = $("toast");
-  t.textContent = text; t.className = isError ? "err" : ""; t.style.display = "block";
-  clearTimeout(toast.timer); toast.timer = setTimeout(() => (t.style.display = "none"), 4500);
+  t.textContent = text; t.className = "show" + (isError ? " err" : "");
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => (t.className = isError ? "err" : ""), 4200);
+}
+
+function ask(title, body, yesLabel, danger = false) {
+  return new Promise((resolve) => {
+    const m = $("modal"), yes = $("m-yes"), no = $("m-no");
+    $("m-title").textContent = title; $("m-body").textContent = body;
+    yes.textContent = yesLabel; yes.className = "btn primary" + (danger ? " live" : "");
+    m.hidden = false; yes.focus();
+    const done = (v) => { m.hidden = true; yes.onclick = no.onclick = null; document.removeEventListener("keydown", onKey); resolve(v); };
+    const onKey = (e) => { if (e.key === "Escape") done(false); };
+    yes.onclick = () => done(true); no.onclick = () => done(false);
+    document.addEventListener("keydown", onKey);
+  });
 }
 
 async function api(path, options = {}) {
   const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
+  if (res.status === 401) { window.location.replace("/login"); return new Promise(() => {}); }
   let body = null;
   try { body = await res.json(); } catch { /* not json */ }
   if (!res.ok) {
@@ -286,134 +521,181 @@ async function api(path, options = {}) {
   return body;
 }
 
-function listPayload() {
-  return { text: $("numbers").value, default_amount: $("amount").value,
-           skip_paid_hours: Number($("skiphours").value || 0), charge_by: $("chargeby").value };
+async function copyText(text, note) {
+  try { await navigator.clipboard.writeText(text); toast(note || "Copied"); }
+  catch { const i = $("c-link"); if (i && i.value === text) { i.select(); } toast("Press Ctrl+C to copy", true); }
 }
 
-// --- new batch ---------------------------------------------------------------------------
+function money(text) {
+  // "GH₵12,480.50" -> cedi sign, whole part, decimals as separate spans
+  const m = /^GH₵([\d,]+)(\.\d+)?$/.exec(text || "");
+  if (!m) return document.createTextNode(text || "");
+  return el("span", {}, el("span", { class: "cur" }, "GH₵"), m[1], el("span", { class: "dec" }, m[2] || ""));
+}
+
+// ---------------- drawers ----------------
+let openDrawer = null;
+function showDrawer(id) {
+  const d = $(id), s = $("scrim");
+  s.hidden = false; requestAnimationFrame(() => { s.classList.add("show"); d.classList.add("show"); });
+  d.setAttribute("aria-hidden", "false"); openDrawer = d;
+  setTimeout(() => (d.querySelector("input, textarea, button") || d).focus(), 120);
+}
+function hideDrawer() {
+  if (!openDrawer) return;
+  const d = openDrawer, s = $("scrim");
+  d.classList.remove("show"); s.classList.remove("show"); d.setAttribute("aria-hidden", "true");
+  setTimeout(() => { s.hidden = true; }, 250); openDrawer = null;
+}
+$("scrim").addEventListener("click", hideDrawer);
+document.querySelectorAll("[data-close]").forEach(b => b.addEventListener("click", hideDrawer));
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && openDrawer && $("modal").hidden) hideDrawer(); });
+$("open-new").addEventListener("click", () => showDrawer("drawer-new"));
+document.querySelectorAll("[data-open-new]").forEach(b => b.addEventListener("click", () => showDrawer("drawer-new")));
+$("open-import").addEventListener("click", () => showDrawer("drawer-import"));
+
+// ---------------- new collection ----------------
+const chargeBy = () => document.querySelector('input[name="chargeby"]:checked').value;
+function listPayload() {
+  return { text: $("numbers").value, default_amount: $("amount").value,
+           skip_paid_hours: Number($("skiphours").value || 0), charge_by: chargeBy() };
+}
 function markStale() {
   const lines = $("numbers").value.split(/\r?\n/).filter(l => l.trim()).length;
   $("linecount").textContent = fmt(lines) + (lines === 1 ? " line" : " lines");
-  if (state.checked) { state.checked = null; $("preview").classList.add("stale");
-    const start = $("start"); if (start) { start.disabled = true; start.textContent = "Check the list again first"; } }
+  if (state.checked) { state.checked = null; $("preview").classList.add("stale"); }
+  $("start").disabled = true; $("later").disabled = true;
+  $("start").textContent = "Start collection";
 }
-["numbers", "amount", "skiphours", "chargeby"].forEach(id => $(id).addEventListener("input", markStale));
+["numbers", "amount", "skiphours"].forEach(id => $(id).addEventListener("input", markStale));
+document.querySelectorAll('input[name="chargeby"]').forEach(r => r.addEventListener("change", markStale));
 
 $("file").addEventListener("change", async (e) => {
   const file = e.target.files[0]; if (!file) return;
-  if (file.size > 2_000_000) { toast("That file is too big (max 2 MB).", true); return; }
+  if (file.size > 2_000_000) { toast("That file is too big (2 MB at most).", true); return; }
   $("numbers").value = await file.text(); e.target.value = ""; markStale();
   toast("Loaded " + file.name);
 });
 
 $("check").addEventListener("click", async () => {
-  const btn = $("check"); btn.disabled = true;
+  const btn = $("check"); btn.disabled = true; btn.textContent = "Checking…";
   try {
     const result = await api("/api/batches/preview", { method: "POST", body: JSON.stringify(listPayload()) });
     state.checked = result; renderPreview(result);
   } catch (err) { toast(err.message, true); }
-  finally { btn.disabled = false; }
+  finally { btn.disabled = false; btn.textContent = "Check list"; }
 });
 
 function renderPreview(p) {
   const box = $("preview"); box.hidden = false; box.classList.remove("stale"); box.replaceChildren();
-  box.append(el("div", { class: "big" },
-    el("div", {}, el("span", {}, "Numbers to charge"), el("b", {}, fmt(p.to_charge))),
-    el("div", {}, el("span", {}, "Total"), el("b", {}, p.total_text))));
-  const chips = [];
-  if (p.by_card) chips.push(el("span", { class: "chip" }, "Saved card · " + fmt(p.by_card)));
-  for (const [n, c] of Object.entries(p.networks)) chips.push(el("span", { class: "chip" }, n + " prompt · " + fmt(c)));
-  box.append(el("div", { class: "chips" }, chips));
-  const removed = [];
-  if (p.duplicates) removed.push(fmt(p.duplicates) + " duplicate" + (p.duplicates > 1 ? "s" : "") + " removed");
-  if (p.already_paid) removed.push(fmt(p.already_paid) + " already paid recently (will be skipped)");
-  if (p.error_count) removed.push(fmt(p.error_count) + " line" + (p.error_count > 1 ? "s" : "") + " with problems (not included)");
-  if (p.no_card) removed.push(fmt(p.no_card) + " without a saved card (skipped)");
-  if (p.header_skipped) removed.push("header row ignored");
-  if (removed.length) box.append(el("div", { class: "note" }, removed.join(" · ")));
+  box.append(el("div", { class: "bigline" },
+    el("div", {}, el("span", {}, "Customers to charge"), el("b", {}, fmt(p.to_charge))),
+    el("div", {}, el("span", {}, "Total"), el("b", { class: "gold" }, p.total_text))));
+  const tags = [];
+  if (p.by_card) tags.push(el("span", { class: "tag" }, "Saved card", el("b", {}, fmt(p.by_card))));
+  for (const [n, c] of Object.entries(p.networks)) tags.push(el("span", { class: "tag" }, n, el("b", {}, fmt(c))));
+  if (tags.length) box.append(el("div", { class: "tags" }, tags));
+  const notes = [];
+  if (p.duplicates) notes.push(`${fmt(p.duplicates)} repeated number${p.duplicates > 1 ? "s" : ""} taken out`);
+  if (p.already_paid) notes.push(`${fmt(p.already_paid)} paid recently and will be skipped`);
+  if (p.no_card) notes.push(`${fmt(p.no_card)} without a saved card will be skipped`);
+  if (p.error_count) notes.push(`${fmt(p.error_count)} line${p.error_count > 1 ? "s" : ""} with problems left out (listed below)`);
+  if (p.header_skipped) notes.push("Header row ignored");
+  if (notes.length) box.append(el("ul", { class: "notes" }, notes.map(n => el("li", {}, n))));
   if (p.errors.length) {
     box.append(el("div", { class: "problems" }, el("table", {},
       el("thead", {}, el("tr", {}, el("th", { class: "num" }, "Line"), el("th", {}, "Text"), el("th", {}, "Problem"))),
       el("tbody", {}, p.errors.map(e => el("tr", {}, el("td", { class: "num" }, e.line), el("td", {}, e.text), el("td", {}, e.reason)))))));
   }
-  if (state.live && p.to_charge) box.append(el("div", { class: "warnbox" }, "LIVE mode: each customer gets a real prompt and real money moves."));
-  const start = el("button", { id: "start", class: "primary" + (state.live ? " live" : ""), onclick: () => createBatch(true) },
-    "Start charging " + fmt(p.to_charge) + " numbers");
-  const later = el("button", { onclick: () => createBatch(false) }, "Save paused");
-  if (!p.to_charge) { start.disabled = true; later.disabled = true; }
-  box.append(el("div", { class: "row", style: "margin-top:12px" }, start, later));
+  if (state.live && p.to_charge) box.append(el("div", { class: "warn" }, "Live mode: real prompts go to real customers and real money moves."));
+  const start = $("start"), later = $("later");
+  start.disabled = later.disabled = !p.to_charge;
+  start.className = "btn primary" + (state.live ? " live" : "");
+  start.textContent = p.to_charge ? `Start collection (${fmt(p.to_charge)})` : "Start collection";
 }
 
 async function createBatch(start) {
   const p = state.checked; if (!p) return;
-  if (start && !confirm(`Send debit prompts to ${fmt(p.to_charge)} numbers, ${p.total_text} in total?` +
-      (state.live ? "\n\nLIVE mode: real money." : "\n\nTest mode: no real money."))) return;
+  if (start && !(await ask(`Charge ${fmt(p.to_charge)} customers?`,
+      `${p.total_text} in total.\n${state.live ? "Live mode: real money moves." : "Test mode: no real money moves."}`,
+      "Start collection", state.live))) return;
   try {
     const batch = await api("/api/batches", { method: "POST",
       body: JSON.stringify({ ...listPayload(), name: $("name").value, start }) });
-    toast(start ? `Batch #${batch.id} started` : `Batch #${batch.id} saved, paused`);
+    toast(start ? `Collection started: ${batch.name}` : `Saved as paused: ${batch.name}`);
     $("numbers").value = ""; $("name").value = ""; markStale(); $("preview").hidden = true;
-    state.selected = batch.id; state.tab = ""; state.page = 1; state.search = ""; $("d-search").value = "";
+    hideDrawer();
+    state.selected = batch.id; state.tab = ""; state.page = 1; state.search = ""; $("d-search").value = ""; state.lastPaid = null;
     await refresh();
   } catch (err) { toast(err.message, true); }
 }
+$("start").addEventListener("click", () => createBatch(true));
+$("later").addEventListener("click", () => createBatch(false));
 
-// --- batches list ------------------------------------------------------------------------
-function progressBar(b) {
+// ---------------- collections strip ----------------
+function bars(b) {
   const c = b.counts, total = b.total || 1;
-  const paid = c.paid || 0, bad = (c.failed || 0) + (c.expired || 0), other = (c.skipped || 0) + (c.cancelled || 0);
-  return el("div", { class: "bar", title: `${fmt(b.done)} of ${fmt(b.total)} finished` },
-    el("i", { class: "b-paid", style: `width:${paid / total * 100}%` }),
-    el("i", { class: "b-bad", style: `width:${bad / total * 100}%` }),
-    el("i", { class: "b-other", style: `width:${other / total * 100}%` }));
+  const parts = [["seg-paid", c.paid], ["seg-wait", (c.prompted || 0) + (c.sending || 0)], ["seg-action", c.action],
+                 ["seg-fail", c.failed], ["seg-expired", c.expired], ["seg-skip", (c.skipped || 0) + (c.cancelled || 0)]];
+  return parts.map(([cls, n]) => [cls, (n || 0) / total * 100]);
 }
-
-function renderBatches(list) {
-  const body = $("batches"); body.replaceChildren();
-  if (!list.length) { body.append(el("tr", {}, el("td", { colspan: 6, class: "empty" }, "No batches yet."))); return; }
+function renderStrip(list) {
+  const strip = $("strip"); strip.replaceChildren();
+  $("welcome").hidden = list.length > 0;
+  strip.hidden = list.length === 0;
   for (const b of list) {
-    body.append(el("tr", { class: "clickable" + (b.id === state.selected ? " selected" : ""),
-        onclick: () => { state.selected = b.id; state.tab = ""; state.page = 1; state.search = ""; $("d-search").value = ""; refresh(); } },
-      el("td", {}, b.id), el("td", {}, b.name), el("td", {}, pill(b.status)),
-      el("td", {}, progressBar(b), el("small", { class: "muted" }, `${fmt(b.done)} / ${fmt(b.total)}`)),
-      el("td", { class: "num" }, b.paid_text), el("td", { class: "num" }, b.total_text)));
+    strip.append(el("button", { class: "chip-batch" + (b.id === state.selected ? " on" : ""), role: "listitem",
+        onclick: () => { state.selected = b.id; state.tab = ""; state.page = 1; state.search = ""; $("d-search").value = ""; state.lastPaid = null; refresh(); } },
+      el("span", { class: "t" }, el("span", { class: "dot " + b.status }), b.name),
+      el("div", { class: "mini" }, bars(b).map(([cls, w]) => el("i", { class: cls, style: `width:${w}%` }))),
+      el("span", { class: "m" }, el("span", {}, `${fmt(b.done)} of ${fmt(b.total)}`), el("span", {}, b.paid_text))));
   }
 }
 
-// --- batch detail ------------------------------------------------------------------------
-function tile(label, value, sub) { return el("div", { class: "tile" }, el("span", {}, label), el("b", {}, value), sub ? el("small", {}, " " + sub) : null); }
-
+// ---------------- collection detail ----------------
 function renderDetail(data) {
   const b = data.batch, c = b.counts;
   $("detail").hidden = false;
-  $("d-title").textContent = `#${b.id} · ${b.name}`;
+  $("d-title").textContent = b.name;
   const st = $("d-status"); st.className = "pill s-" + b.status; st.textContent = STATUS_TEXT[b.status] || b.status;
   const pause = $("d-pause");
   pause.textContent = b.status === "paused" ? "Resume" : "Pause";
   pause.disabled = !["running", "paused"].includes(b.status);
   const retryable = (c.failed || 0) + (c.expired || 0);
-  $("d-retry").textContent = "Retry failed" + (retryable ? ` (${fmt(retryable)})` : "");
+  $("d-retry").textContent = retryable ? `Retry failed (${fmt(retryable)})` : "Retry failed";
   $("d-retry").disabled = !retryable || b.status === "cancelled";
   $("d-cancel").disabled = ["cancelled", "done"].includes(b.status);
-  $("d-tiles").replaceChildren(
-    tile("Paid", fmt(c.paid), b.paid_text),
-    tile("Waiting for customer", fmt((c.prompted || 0) + (c.sending || 0) + (c.action || 0))),
-    tile("Queued", fmt(c.queued)),
-    tile("Failed", fmt(c.failed)),
-    tile("Expired", fmt(c.expired)),
-    tile("Skipped", fmt((c.skipped || 0) + (c.cancelled || 0))));
-  $("d-tabs").replaceChildren(...TABS.map(([key, label]) => el("button", { class: key === state.tab ? "on" : "",
-    onclick: () => { state.tab = key; state.page = 1; refresh(); } }, label)));
+
+  if (state.lastPaid !== b.paid_text) { $("d-paid").replaceChildren(money(b.paid_text)); state.lastPaid = b.paid_text; }
+  $("d-total").textContent = b.total_text;
+
+  const flow = $("d-flow");
+  const segs = bars(b);
+  if (flow.children.length !== segs.length) flow.replaceChildren(...segs.map(([cls]) => el("i", { class: cls })));
+  requestAnimationFrame(() => segs.forEach(([, w], i) => { flow.children[i].style.width = w + "%"; }));
+  flow.setAttribute("aria-label", `${fmt(c.paid)} paid, ${fmt((c.prompted || 0) + (c.sending || 0) + (c.action || 0))} waiting, ${fmt((c.failed || 0) + (c.expired || 0))} failed or expired, ${fmt(c.queued)} queued, out of ${fmt(b.total)}`);
+
+  const legend = [["Paid", c.paid, "var(--paid)"], ["Waiting", (c.prompted || 0) + (c.sending || 0), "var(--wait)"],
+    ["Bank check", c.action, "var(--action)"], ["Queued", c.queued, "rgba(255,255,255,.25)"], ["Failed", c.failed, "var(--fail)"],
+    ["Expired", c.expired, "var(--expired)"], ["Skipped", (c.skipped || 0) + (c.cancelled || 0), "var(--skip)"]];
+  $("d-legend").replaceChildren(...legend.filter(([label, n]) => n || ["Paid", "Waiting", "Queued"].includes(label))
+    .map(([label, n, color]) => el("div", {}, el("dt", {}, el("i", { style: `background:${color}` }), label), el("dd", {}, fmt(n)))));
+
+  $("d-tabs").replaceChildren(...TABS.map(([key, label]) => el("button", { class: key === state.tab ? "on" : "", role: "tab",
+    "aria-selected": key === state.tab ? "true" : "false", onclick: () => { state.tab = key; state.page = 1; refresh(); } }, label)));
+
   const body = $("d-items"); body.replaceChildren();
-  if (!data.items.length) body.append(el("tr", {}, el("td", { colspan: 8, class: "empty" }, "Nothing here.")));
+  if (!data.items.length) body.append(el("tr", {}, el("td", { colspan: 7, class: "empty" },
+    state.search || state.tab ? "No customers match this filter." : "No customers in this collection.")));
   for (const it of data.items) {
     const details = el("td", { class: "msg", title: it.reference }, it.message);
-    if (it.auth_url) details.append(" ", el("button", { class: "small", onclick: () => copyText(it.auth_url, "Link copied: send it to " + it.phone) }, "Copy link"));
+    if (it.auth_url) details.append(" ", el("button", { class: "btn small", onclick: () => copyText(it.auth_url, "Link copied. Send it to " + it.phone) }, "Copy link"));
     body.append(el("tr", {},
-      el("td", { class: "num muted" }, it.line), el("td", {}, it.phone), el("td", {}, it.name),
-      el("td", {}, it.method === "card" ? it.method_text : it.network), el("td", { class: "num" }, it.amount_text),
-      el("td", {}, pill(it.status)), details, el("td", { class: "num muted" }, it.attempt)));
+      el("td", { class: "num muted" }, it.line),
+      el("td", { class: "who" }, el("b", {}, it.phone), it.name ? el("span", {}, it.name) : null),
+      el("td", {}, it.method === "card" ? el("span", { class: "cardline" }, icon(CARD_SVG), it.method_text) : it.network),
+      el("td", { class: "num" }, it.amount_text), el("td", {}, pill(it.status)), details,
+      el("td", { class: "num muted" }, it.attempt)));
   }
   const from = data.matching ? (data.page - 1) * data.per_page + 1 : 0;
   const to = Math.min(data.page * data.per_page, data.matching);
@@ -424,11 +706,14 @@ function renderDetail(data) {
 
 async function action(name) {
   const id = state.selected; if (!id) return;
-  if (name === "cancel" && !confirm(`Cancel batch #${id}? Numbers not yet charged will be skipped. Prompts already sent stay valid.`)) return;
-  if (name === "retry" && !confirm("Send new prompts to the failed and expired numbers? Anyone who paid is left alone.")) return;
+  if (name === "cancel" && !(await ask("Cancel this collection?",
+      "Customers who haven't been charged yet are skipped. Prompts already sent stay valid.", "Cancel collection", true))) return;
+  if (name === "retry" && !(await ask("Retry failed customers?",
+      "Failed and expired customers get a new prompt or card charge. Anyone who paid is left alone.", "Retry failed"))) return;
   try {
     const res = await api(`/api/batches/${id}/${name}`, { method: "POST" });
-    if (name === "retry") toast(`${fmt(res.requeued)} numbers queued again`);
+    toast({ pause: "Collection paused", resume: "Collection resumed", cancel: "Collection cancelled",
+            retry: `${fmt(res.requeued)} customers queued again` }[name]);
     await refresh();
   } catch (err) { toast(err.message, true); }
 }
@@ -442,23 +727,18 @@ let searchTimer;
 $("d-search").addEventListener("input", (e) => { clearTimeout(searchTimer);
   searchTimer = setTimeout(() => { state.search = e.target.value; state.page = 1; refresh(); }, 300); });
 
-async function copyText(text, note) {
-  try { await navigator.clipboard.writeText(text); toast(note || "Copied"); }
-  catch { prompt("Copy this:", text); }
-}
-
-// --- views -------------------------------------------------------------------------------
-let view = "bulk";
+// ---------------- views ----------------
 function showView(name) {
   view = name;
   $("view-bulk").hidden = name !== "bulk"; $("view-cards").hidden = name !== "cards";
   $("nav-bulk").classList.toggle("on", name === "bulk"); $("nav-cards").classList.toggle("on", name === "cards");
+  document.title = name === "bulk" ? "AutoDesk · Collections" : "AutoDesk · Saved cards";
   refresh();
 }
 $("nav-bulk").addEventListener("click", () => showView("bulk"));
 $("nav-cards").addEventListener("click", () => showView("cards"));
 
-// --- saved cards -------------------------------------------------------------------------
+// ---------------- saved cards ----------------
 const cards = { page: 1, search: "" };
 async function loadCards() {
   const q = new URLSearchParams({ q: cards.search, page: cards.page });
@@ -467,29 +747,34 @@ async function loadCards() {
   $("c-refund").hidden = !data.refund_verify;
   $("c-linkwrap").hidden = !data.signup_link; $("c-nolink").hidden = !!data.signup_link;
   if (data.signup_link && document.activeElement !== $("c-link")) $("c-link").value = data.signup_link;
-  $("c-total").textContent = "(" + fmt(data.total) + ")";
+  $("c-total").textContent = `(${fmt(data.total)})`;
   const body = $("c-rows"); body.replaceChildren();
-  if (!data.cards.length) body.append(el("tr", {}, el("td", { colspan: 9, class: "empty" },
-    cards.search ? "No saved cards match." : "No saved cards yet. Send customers the sign-up link, or import cards below.")));
+  if (!data.cards.length) body.append(el("tr", {}, el("td", { colspan: 7, class: "empty" },
+    cards.search ? "No saved cards match your search." : "No saved cards yet. Send customers the sign-up link, or import cards you already have.")));
   for (const c of data.cards) {
     body.append(el("tr", {},
-      el("td", {}, c.name), el("td", {}, c.phone), el("td", {}, c.email), el("td", {}, c.card),
-      el("td", {}, c.bank), el("td", {}, c.expiry), el("td", { class: "muted" }, c.source === "signup" ? "Sign-up link" : "Import"),
+      el("td", { class: "who" }, el("b", {}, c.name || c.phone), c.name ? el("span", {}, c.phone) : null),
+      el("td", { class: "muted" }, c.email),
+      el("td", {}, el("span", { class: "cardline" }, icon(CARD_SVG), c.card),
+        c.bank ? el("div", { class: "muted", style: "font-size:13px" }, c.bank) : null),
+      el("td", {}, c.expiry || el("span", { class: "muted" }, "Not known")),
+      el("td", { class: "muted" }, c.source === "signup" ? "Sign-up link" : "Import"),
       el("td", { class: "muted" }, c.saved_at.slice(0, 10)),
-      el("td", {}, el("button", { class: "small danger", onclick: () => removeCard(c) }, "Remove"))));
+      el("td", { class: "num" }, el("button", { class: "btn small danger", onclick: () => removeCard(c) }, "Remove"))));
   }
   const from = data.total ? (data.page - 1) * data.per_page + 1 : 0, to = Math.min(data.page * data.per_page, data.total);
   $("c-range").textContent = `${fmt(from)}–${fmt(to)} of ${fmt(data.total)}`;
   $("c-prev").disabled = data.page <= 1; $("c-next").disabled = to >= data.total;
 }
 async function removeCard(c) {
-  if (!confirm(`Remove the saved card for ${c.name || c.phone}? Future batches will use a MoMo prompt for them instead (or skip them).`)) return;
+  if (!(await ask(`Remove ${c.name || c.phone}'s card?`,
+      "Future collections will send them a MoMo prompt instead, or skip them if set to saved card only.", "Remove card", true))) return;
   try { await api(`/api/cards/${c.id}/remove`, { method: "POST" }); toast("Card removed"); loadCards(); }
   catch (err) { toast(err.message, true); }
 }
 $("c-copy").addEventListener("click", () => copyText($("c-link").value, "Sign-up link copied"));
 $("c-rotate").addEventListener("click", async () => {
-  if (!confirm("Make a new sign-up link? The current link will stop working.")) return;
+  if (!(await ask("Make a new sign-up link?", "The current link stops working. Anyone you've already sent it to will need the new one.", "Make new link"))) return;
   try { const r = await api("/api/cards/rotate-link", { method: "POST" }); $("c-link").value = r.signup_link; toast("New link ready"); }
   catch (err) { toast(err.message, true); }
 });
@@ -501,34 +786,38 @@ $("c-search").addEventListener("input", (e) => { clearTimeout(cardSearchTimer);
 $("c-import-btn").addEventListener("click", async () => {
   try {
     const r = await api("/api/cards/import", { method: "POST", body: JSON.stringify({ text: $("c-import").value }) });
-    let text = `${fmt(r.imported)} imported.`;
-    if (r.error_count) text += ` ${fmt(r.error_count)} line(s) skipped: ` + r.errors.slice(0, 5).map(e => `line ${e.line} (${e.reason})`).join("; ");
+    let text = `${fmt(r.imported)} card${r.imported === 1 ? "" : "s"} imported.`;
+    if (r.error_count) text += ` ${fmt(r.error_count)} line${r.error_count === 1 ? "" : "s"} skipped: ` + r.errors.slice(0, 4).map(e => `line ${e.line} (${e.reason})`).join(", ");
     $("c-import-result").textContent = text;
-    if (r.imported) { $("c-import").value = ""; loadCards(); }
+    if (r.imported) { $("c-import").value = ""; toast(`${fmt(r.imported)} card${r.imported === 1 ? "" : "s"} imported`); loadCards(); }
   } catch (err) { toast(err.message, true); }
 });
 
-// --- refresh loop ------------------------------------------------------------------------
+$("signout").addEventListener("click", async () => {
+  try { await fetch("/api/logout", { method: "POST" }); } finally { window.location.replace("/login"); }
+});
+
+// ---------------- refresh loop ----------------
 async function refresh() {
   try {
     const [status, batches] = await Promise.all([api("/api/status"), api("/api/batches")]);
     state.live = status.live;
-    const mode = $("mode"); mode.className = "mode " + (status.live ? "live" : "test"); mode.textContent = status.live ? "LIVE" : "TEST";
-    $("h-open").textContent = `${fmt(status.open_prompts)} / ${fmt(status.max_open_prompts)}`;
-    $("h-pace").textContent = fmt(status.send_per_minute);
-    $("h-hook").textContent = status.last_webhook ? "last " + status.last_webhook.slice(11, 16) : "not received yet";
-    $("nav-cards-n").textContent = status.saved_cards ? "(" + fmt(status.saved_cards) + ")" : "";
+    const mode = $("mode"); mode.className = "mode " + (status.live ? "live" : "test"); mode.textContent = status.live ? "Live mode" : "Test mode";
+    $("h-open").textContent = `${fmt(status.open_prompts)} of ${fmt(status.max_open_prompts)}`;
+    $("h-pace").textContent = `${fmt(status.send_per_minute)} a minute`;
+    $("h-hook").textContent = status.last_webhook ? "Instant, last " + status.last_webhook.slice(11, 16) : "By checking";
+    const n = $("nav-cards-n"); n.hidden = !status.saved_cards; n.textContent = fmt(status.saved_cards);
     if (view === "cards") { await loadCards(); return; }
     if (!state.selected && batches.length) state.selected = batches[0].id;
-    renderBatches(batches);
-    if (state.selected) {
+    renderStrip(batches);
+    if (state.selected && batches.length) {
       const q = new URLSearchParams({ status: state.tab, q: state.search, page: state.page });
       renderDetail(await api(`/api/batches/${state.selected}?${q}`));
-    }
+    } else { $("detail").hidden = true; }
   } catch (err) { toast(err.message, true); }
 }
 refresh();
-setInterval(() => { if (!document.hidden) refresh(); }, 3000);
+setInterval(() => { if (!document.hidden && !openDrawer) refresh(); }, 3000);
 </script>
 </body>
 </html>

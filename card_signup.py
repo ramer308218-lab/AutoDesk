@@ -82,7 +82,7 @@ class CardSignups:
             if not signup:
                 return False, "We couldn't find this card sign-up."
             if signup["status"] == "saved":
-                return True, "Your card is saved."
+                return True, self.saved_message()
             if data is None:
                 try:
                     data = await self.paystack.verify(reference)
@@ -105,7 +105,12 @@ class CardSignups:
             self.store.update_signup(reference, "saved", "Card saved")
             await self._refund(signup)
             log.info("card saved for %s", signup["phone"])
-            return True, "Your card is saved."
+            return True, self.saved_message()
+
+    def saved_message(self) -> str:
+        business = self.config.business_name
+        return (f"{business} can now charge it for the payments you agreed to. "
+                f"You can ask {business} to remove it at any time.")
 
     async def _refund(self, signup) -> None:
         if not self.config.card_refund_verify or signup["refunded"]:

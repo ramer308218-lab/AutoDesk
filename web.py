@@ -12,13 +12,16 @@ import io
 import json
 import logging
 import secrets
+import time
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field
 
@@ -31,7 +34,12 @@ from paystack import Paystack
 
 log = logging.getLogger("web")
 STATIC = Path(__file__).resolve().parent / "static"
-security = HTTPBasic()
+
+SESSION_COOKIE = "autodebit_session"
+SESSION_HOURS = 12
+MAX_FAILS_PER_IP = 8          # wrong passwords from one address within LOCK_MINUTES
+MAX_FAILS_TOTAL = 40          # wrong passwords from everyone within LOCK_MINUTES
+LOCK_MINUTES = 15
 
 
 class ListIn(BaseModel):
@@ -44,6 +52,11 @@ class ListIn(BaseModel):
 class BatchIn(ListIn):
     name: str = Field("", max_length=80)
     start: bool = True
+
+
+class LoginIn(BaseModel):
+    username: str = Field(max_length=200)
+    password: str = Field(max_length=500)
 
 
 class CardImportIn(BaseModel):
@@ -64,14 +77,23 @@ def card_label(card) -> str:
 
 
 def result_page(title: str, message: str, ok: bool) -> HTMLResponse:
-    color = "#157a4a" if ok else "#b3261e"
+    color, soft = ("#1f9d63", "#e2f4ea") if ok else ("#e5484d", "#fde8e8")
+    icon = ('<path d="M5 12.5l4.5 4.5L19 7.5"/>' if ok else '<path d="M12 7v6"/><path d="M12 17h.01"/>')
     body = f"""<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1"><title>{html.escape(title)}</title>
-<style>body{{margin:0;font:16px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:#f4f5f7;color:#1d232b}}
-.box{{max-width:440px;margin:12vh auto;background:#fff;border:1px solid #e3e6ea;border-radius:12px;padding:28px;text-align:center}}
-.icon{{font-size:40px;color:{color}}} h1{{font-size:20px;margin:8px 0}} p{{color:#4b5560}}</style></head>
-<body><div class="box"><div class="icon">{"✓" if ok else "!"}</div><h1>{html.escape(title)}</h1>
-<p>{html.escape(message)}</p><p style="font-size:13px">You can close this page.</p></div></body></html>"""
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">
+<title>{html.escape(title)}</title>
+<link rel="stylesheet" href="/fonts/fonts.css">
+<style>
+body{{margin:0;font:16px/1.55 "Hanken Grotesk",system-ui,sans-serif;background:#f2f4f1;color:#13261f;-webkit-font-smoothing:antialiased}}
+.box{{max-width:460px;margin:14vh auto 0;background:#fff;border:1px solid #dce3de;border-radius:22px;padding:34px 30px;text-align:center}}
+.icon{{width:64px;height:64px;border-radius:50%;background:{soft};color:{color};display:grid;place-items:center;margin:0 auto 18px}}
+h1{{font:750 28px/1.1 "Bricolage Grotesque","Hanken Grotesk",system-ui,sans-serif;letter-spacing:-.03em;margin:0 0 10px}}
+p{{color:#5e6e66;margin:0 0 6px}} .close{{font-size:14px;margin-top:16px}}
+@media (max-width:520px){{.box{{margin:0;border:none;border-radius:0;min-height:100vh;padding-top:22vh}}}}
+</style></head>
+<body><main class="box"><div class="icon"><svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">{icon}</svg></div>
+<h1>{html.escape(title)}</h1><p>{html.escape(message)}</p><p class="close">You can close this page now.</p></main></body></html>"""
     return HTMLResponse(body, status_code=200 if ok else 400)
 
 
@@ -93,12 +115,42 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, run_queue: b
 
     app = FastAPI(title="Auto-debit dashboard", lifespan=lifespan, docs_url=None, redoc_url=None)
     app.state.store, app.state.queue, app.state.signups = store, queue, signups
+    app.mount("/fonts", StaticFiles(directory=STATIC / "fonts"), name="fonts")   # public: font files only
 
-    def auth(credentials: HTTPBasicCredentials = Depends(security)) -> None:
-        ok_user = secrets.compare_digest(credentials.username.encode(), config.dashboard_user.encode())
-        ok_pass = secrets.compare_digest(credentials.password.encode(), config.dashboard_password.encode())
-        if not (ok_user and ok_pass):
-            raise HTTPException(401, "Wrong username or password", headers={"WWW-Authenticate": "Basic"})
+    # --- sign-in sessions ---------------------------------------------------------------
+    # The cookie is signed with a key derived from your secrets, so changing DASHBOARD_PASSWORD
+    # (or the Paystack key) signs everyone out.
+    session_key = hashlib.sha256(
+        f"{config.paystack_secret}|{config.dashboard_user}|{config.dashboard_password}".encode()).digest()
+    failures: dict[str, list[float]] = {}
+
+    def make_session() -> str:
+        payload = f"{int(time.time() + SESSION_HOURS * 3600)}.{secrets.token_urlsafe(9)}"
+        signature = hmac.new(session_key, payload.encode(), hashlib.sha256).hexdigest()
+        return f"{payload}.{signature}"
+
+    def signed_in(request: Request) -> bool:
+        try:
+            expires, nonce, signature = request.cookies.get(SESSION_COOKIE, "").split(".")
+            expected = hmac.new(session_key, f"{expires}.{nonce}".encode(), hashlib.sha256).hexdigest()
+            return hmac.compare_digest(signature, expected) and int(expires) > time.time()
+        except ValueError:
+            return False
+
+    def same_site(request: Request) -> bool:
+        origin = request.headers.get("origin")
+        return not origin or urlparse(origin).netloc == request.headers.get("host")
+
+    def auth(request: Request) -> None:
+        if request.method not in ("GET", "HEAD") and not same_site(request):
+            raise HTTPException(403, "Request from another site blocked")
+        if not signed_in(request):
+            raise HTTPException(401, "Please sign in")
+
+    def recent_failures(key: str) -> list[float]:
+        cutoff = time.time() - LOCK_MINUTES * 60
+        failures[key] = [t for t in failures.get(key, []) if t > cutoff]
+        return failures[key]
 
     def read_list(body: ListIn):
         default = None
@@ -158,9 +210,55 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, run_queue: b
             raise HTTPException(404, "No such batch")
 
     # --- pages & api ---------------------------------------------------------------------
-    @app.get("/", dependencies=[Depends(auth)])
-    async def index():
-        return FileResponse(STATIC / "index.html")
+    @app.get("/healthz")
+    async def healthz():
+        """For Render's health check: no password, no data."""
+        return {"ok": True}
+
+    @app.get("/")
+    async def index(request: Request):
+        if not signed_in(request):
+            return RedirectResponse("/login", status_code=303)
+        return FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-store"})
+
+    @app.get("/login")
+    async def login_page(request: Request):
+        if signed_in(request):
+            return RedirectResponse("/", status_code=303)
+        page = (STATIC / "login.html").read_text(encoding="utf-8")
+        page = page.replace("{{BUSINESS}}", html.escape(config.business_name))
+        page = page.replace("{{MODE}}", "live" if config.live else "test")
+        return HTMLResponse(page, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/login")
+    async def login(body: LoginIn, request: Request):
+        if not same_site(request):
+            raise HTTPException(403, "Request from another site blocked")
+        ip = request.client.host if request.client else "?"
+        mine, everyone = recent_failures(ip), recent_failures("*")
+        if len(mine) >= MAX_FAILS_PER_IP or len(everyone) >= MAX_FAILS_TOTAL:
+            wait = max(1, int((min(mine or everyone) + LOCK_MINUTES * 60 - time.time()) // 60) + 1)
+            raise HTTPException(429, f"Too many wrong attempts. Try again in {wait} minute{'s' if wait > 1 else ''}.")
+        ok_user = secrets.compare_digest(body.username.strip().lower().encode(),
+                                         config.dashboard_user.strip().lower().encode())
+        ok_pass = secrets.compare_digest(body.password.encode(), config.dashboard_password.encode())
+        if not (ok_user and ok_pass):
+            mine.append(time.time())
+            everyone.append(time.time())
+            log.warning("Failed sign-in from %s", ip)
+            raise HTTPException(401, "Wrong username or password")
+        failures.pop(ip, None)
+        response = JSONResponse({"ok": True})
+        response.set_cookie(SESSION_COOKIE, make_session(), max_age=SESSION_HOURS * 3600, httponly=True,
+                            samesite="lax", secure=request.url.scheme == "https", path="/")
+        log.info("Signed in from %s", ip)
+        return response
+
+    @app.post("/api/logout")
+    async def logout():
+        response = JSONResponse({"ok": True})
+        response.delete_cookie(SESSION_COOKIE, path="/")
+        return response
 
     @app.get("/api/status", dependencies=[Depends(auth)])
     async def status():
@@ -184,7 +282,11 @@ def create_app(config: WebConfig, paystack: Paystack | None = None, run_queue: b
         summary = summarize(parsed, body.skip_paid_hours, body.charge_by)
         if summary["to_charge"] == 0:
             raise HTTPException(400, "No numbers left to charge")
-        name = body.name.strip() or f"{summary['to_charge']} numbers"
+        if not body.name.strip():
+            now = datetime.now(config.tz)
+            name = f"Collection {now.day} {now:%b}, {now:%H:%M}"
+        else:
+            name = body.name.strip()
         batch_id = store.create_batch(name, parsed.rows, body.skip_paid_hours, body.start, body.charge_by)
         log.info("Batch %s created: %s numbers, %s", batch_id, summary["to_charge"], summary["total_text"])
         return summary_json(store.batch_summaries(batch_id)[0])
@@ -338,8 +440,10 @@ def main() -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     config = load_web_config()
     print(f"\n  Dashboard: http://{config.host}:{config.port}   "
-          f"({'LIVE: real money' if config.live else 'TEST mode'})\n")
-    uvicorn.run(create_app(config), host=config.host, port=config.port, log_level="warning")
+          f"({'LIVE: real money' if config.live else 'TEST mode'})\n", flush=True)
+    # proxy_headers: Render (or nginx/Caddy) sits in front and terminates https
+    uvicorn.run(create_app(config), host=config.host, port=config.port, log_level="warning",
+                proxy_headers=True, forwarded_allow_ips="*")
 
 
 if __name__ == "__main__":

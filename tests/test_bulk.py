@@ -266,51 +266,101 @@ def test_loops_respect_open_prompt_cap(tmp_path):
 
 # --- web api --------------------------------------------------------------------------
 
+def sign_in(client):
+    r = client.post("/api/login", json={"username": AUTH[0], "password": AUTH[1]})
+    assert r.status_code == 200, r.text
+    return client
+
+
 def client_for(tmp_path, fake=None):
     config = make_config(tmp_path)
     app = create_app(config, paystack=fake or FakePaystack(), run_queue=False)
     return TestClient(app), app, config
 
 
-def test_api_requires_password(tmp_path):
+def test_sign_in_page_and_sessions(tmp_path):
+    client, _, config = client_for(tmp_path)
+    with client:
+        # signed out: the dashboard redirects to the sign-in page, the API refuses
+        r = client.get("/", follow_redirects=False)
+        assert r.status_code == 303 and r.headers["location"] == "/login"
+        assert client.get("/api/batches").status_code == 401
+        page = client.get("/login")
+        assert page.status_code == 200 and "Sign in" in page.text and "{{BUSINESS}}" not in page.text
+        assert client.post("/api/login", json={"username": "admin", "password": "wrong"}).status_code == 401
+        assert client.post("/api/login", json={"username": "someone", "password": AUTH[1]}).status_code == 401
+        # username is not case sensitive; cookie is HttpOnly
+        r = client.post("/api/login", json={"username": " Admin ", "password": AUTH[1]})
+        assert r.status_code == 200 and "httponly" in r.headers["set-cookie"].lower()
+        assert "AutoDesk" in client.get("/").text
+        assert client.get("/login", follow_redirects=False).status_code == 303   # already signed in
+        assert client.get("/api/batches").status_code == 200
+        # a request from another site is refused even with the cookie
+        assert client.post("/api/batches/preview", json={"text": "0241234567", "default_amount": "30"},
+                           headers={"origin": "https://evil.example"}).status_code == 403
+        # tampered cookie
+        good = client.cookies.get("autodebit_session")
+        client.cookies.set("autodebit_session", good[:-1] + ("0" if good[-1] != "0" else "1"))
+        assert client.get("/api/batches").status_code == 401
+        client.cookies.set("autodebit_session", good)
+        # sign out
+        assert client.post("/api/logout").status_code == 200
+        client.cookies.clear()
+        assert client.get("/api/batches").status_code == 401
+
+
+def test_sign_in_attempts_are_limited(tmp_path):
     client, _, _ = client_for(tmp_path)
     with client:
-        assert client.get("/").status_code == 401
-        assert client.get("/api/batches", auth=("admin", "wrong")).status_code == 401
-        page = client.get("/", auth=AUTH)
-        assert page.status_code == 200 and "Auto-debit" in page.text
+        for _ in range(8):
+            assert client.post("/api/login", json={"username": "admin", "password": "nope"}).status_code == 401
+        locked = client.post("/api/login", json={"username": "admin", "password": AUTH[1]})
+        assert locked.status_code == 429 and "Try again in" in locked.json()["detail"]
+
+
+def test_changing_password_signs_everyone_out(tmp_path):
+    client, _, config = client_for(tmp_path)
+    with client:
+        sign_in(client)
+        cookie = client.cookies.get("autodebit_session")
+    new_config = make_config(tmp_path, dashboard_password="a-new-long-password")
+    app2 = create_app(new_config, paystack=FakePaystack(), run_queue=False)
+    with TestClient(app2) as client2:
+        client2.cookies.set("autodebit_session", cookie)
+        assert client2.get("/api/batches").status_code == 401
 
 
 def test_api_preview_create_and_manage(tmp_path):
     client, app, config = client_for(tmp_path)
     text = "0241234567\n0241234567\n0201234567, 50\nbad line"
     with client:
-        p = client.post("/api/batches/preview", auth=AUTH,
+        sign_in(client)
+        p = client.post("/api/batches/preview",
                         json={"text": text, "default_amount": "30", "skip_paid_hours": 24}).json()
         assert p["to_charge"] == 2 and p["total_text"] == "GH₵80.00"
         assert p["duplicates"] == 1 and p["error_count"] == 1
         assert p["networks"] == {"MTN MoMo": 1, "Telecel Cash": 1}
 
-        bad = client.post("/api/batches/preview", auth=AUTH, json={"text": text, "default_amount": "x"})
+        bad = client.post("/api/batches/preview", json={"text": text, "default_amount": "x"})
         assert bad.status_code == 400 and "Default amount" in bad.json()["detail"]
 
-        b = client.post("/api/batches", auth=AUTH,
+        b = client.post("/api/batches",
                         json={"text": text, "default_amount": "30", "name": "Dues", "start": False}).json()
         assert b["status"] == "paused" and b["total"] == 2
         bid = b["id"]
-        assert client.post(f"/api/batches/{bid}/resume", auth=AUTH).json()["batch"]["status"] == "running"
+        assert client.post(f"/api/batches/{bid}/resume").json()["batch"]["status"] == "running"
 
-        detail = client.get(f"/api/batches/{bid}?status=queued", auth=AUTH).json()
+        detail = client.get(f"/api/batches/{bid}?status=queued").json()
         assert detail["matching"] == 2 and detail["items"][1]["amount_text"] == "GH₵50.00"
-        assert client.get(f"/api/batches/{bid}?q=0201", auth=AUTH).json()["matching"] == 1
+        assert client.get(f"/api/batches/{bid}?q=0201").json()["matching"] == 1
 
-        csv_text = client.get(f"/api/batches/{bid}/export.csv", auth=AUTH).text
+        csv_text = client.get(f"/api/batches/{bid}/export.csv").text
         assert csv_text.splitlines()[0].startswith("phone,network") and "0201234567" in csv_text
 
-        assert client.post(f"/api/batches/{bid}/cancel", auth=AUTH).json()["batch"]["status"] == "cancelled"
-        assert client.post(f"/api/batches/{bid}/explode", auth=AUTH).status_code == 404
-        assert client.get("/api/batches/999", auth=AUTH).status_code == 404
-        empty = client.post("/api/batches", auth=AUTH, json={"text": "nonsense", "default_amount": "30"})
+        assert client.post(f"/api/batches/{bid}/cancel").json()["batch"]["status"] == "cancelled"
+        assert client.post(f"/api/batches/{bid}/explode").status_code == 404
+        assert client.get("/api/batches/999").status_code == 404
+        empty = client.post("/api/batches", json={"text": "nonsense", "default_amount": "30"})
         assert empty.status_code == 400
 
 
@@ -318,7 +368,8 @@ def test_webhook_signature_and_payment(tmp_path):
     client, app, config = client_for(tmp_path)
     store = app.state.store
     with client:
-        b = client.post("/api/batches", auth=AUTH, json={"text": "0241234567", "default_amount": "30"}).json()
+        sign_in(client)
+        b = client.post("/api/batches", json={"text": "0241234567", "default_amount": "30"}).json()
         ref = store.all_items(b["id"])[0]["reference"]
         body = json.dumps({"event": "charge.success", "data": {"reference": ref, "amount": 3000}}).encode()
         good = hmac.new(b"sk_test_secret", body, hashlib.sha512).hexdigest()
@@ -327,4 +378,41 @@ def test_webhook_signature_and_payment(tmp_path):
         r = client.post("/paystack/webhook", content=body, headers={"x-paystack-signature": good})
         assert r.json() == {"ok": True, "outcome": "paid"}
         assert store.all_items(b["id"])[0]["status"] == "paid"
-        assert client.get("/api/status", auth=AUTH).json()["last_webhook"]
+        assert client.get("/api/status").json()["last_webhook"]
+
+
+def test_healthz_needs_no_password(tmp_path):
+    client, _, _ = client_for(tmp_path)
+    with client:
+        assert client.get("/healthz").json() == {"ok": True}
+
+
+def test_render_settings(tmp_path, monkeypatch):
+    import config as config_module
+    monkeypatch.setattr(config_module, "load_dotenv", lambda: None)
+    for key in ("WEB_HOST", "WEB_PORT", "PUBLIC_BASE_URL"):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("PAYSTACK_SECRET_KEY", "sk_test_abc")
+    monkeypatch.setenv("DASHBOARD_PASSWORD", "a-long-password")
+    monkeypatch.setenv("CHARGE_EMAIL", "biz@example.com")
+    monkeypatch.delenv("RENDER", raising=False)
+    monkeypatch.delenv("PORT", raising=False)
+    local = config_module.load_web_config()
+    assert (local.host, local.port, local.public_base_url) == ("127.0.0.1", 8000, None)
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setenv("PORT", "10000")
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://autodesk.onrender.com")
+    on_render = config_module.load_web_config()
+    assert (on_render.host, on_render.port) == ("0.0.0.0", 10000)
+    assert on_render.public_base_url == "https://autodesk.onrender.com"
+
+
+def test_fonts_are_public_but_nothing_else_is(tmp_path):
+    client, _, _ = client_for(tmp_path)
+    with client:
+        assert client.get("/fonts/fonts.css").status_code == 200
+        assert client.get("/fonts/hanken-grotesk-latin-wght-normal.woff2").status_code == 200
+        assert client.get("/fonts/../index.html").status_code in (400, 404)
+        sign_in(client)
+        b = client.post("/api/batches", json={"text": "0241234567", "default_amount": "30"}).json()
+        assert b["name"].startswith("Collection ")

@@ -5,77 +5,114 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
 <title>Save your card</title>
+<link rel="preload" href="/fonts/bricolage-grotesque-latin-opsz-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/hanken-grotesk-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/fonts/fonts.css">
 <style>
+  :root { --canvas: #f2f4f1; --ink: #13261f; --muted: #5e6e66; --line: #dce3de; --line-strong: #c5d0c9; --forest: #0e4f38;
+          --forest-hover: #0b4330; --forest-deep: #0a3a29; --forest-soft: #e3efe8; --gold: #f4c430;
+          --display: "Bricolage Grotesque", "Hanken Grotesk", system-ui, sans-serif;
+          --body: "Hanken Grotesk", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
   * { box-sizing: border-box; }
-  body { margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f5f7; color: #1d232b; }
-  .box { max-width: 460px; margin: 6vh auto; background: #fff; border: 1px solid #e3e6ea; border-radius: 12px; padding: 26px; }
-  @media (max-width: 500px) { .box { margin: 0; border-radius: 0; border: none; min-height: 100vh; } }
-  .biz { font-size: 13px; font-weight: 700; color: #1f5fbf; letter-spacing: .03em; text-transform: uppercase; }
-  h1 { font-size: 22px; margin: 4px 0 6px; }
-  p.lead { color: #4b5560; margin: 0 0 16px; font-size: 15px; }
-  label { display: block; font-weight: 600; font-size: 14px; margin: 14px 0 5px; }
-  input[type=text], input[type=email], input[type=tel] { width: 100%; font: inherit; padding: 11px 12px; border: 1px solid #cdd2d8; border-radius: 8px; }
-  input:focus { outline: 2px solid #e8f0fc; border-color: #1f5fbf; }
-  .consent { display: flex; gap: 10px; align-items: flex-start; background: #f8f9fb; border: 1px solid #e3e6ea; border-radius: 8px;
-             padding: 12px; margin-top: 18px; font-size: 14px; font-weight: 400; cursor: pointer; }
-  .consent input { margin-top: 3px; width: 18px; height: 18px; flex: none; }
-  button { width: 100%; margin-top: 18px; font: inherit; font-weight: 700; padding: 13px; border-radius: 8px; border: none;
-           background: #1f5fbf; color: #fff; cursor: pointer; }
-  button:disabled { opacity: .5; cursor: not-allowed; }
-  .small { font-size: 13px; color: #6a7480; margin-top: 14px; }
-  .err { background: #fbe9e7; color: #b3261e; border-radius: 8px; padding: 10px 12px; font-size: 14px; margin-top: 14px; display: none; }
-  .test { background: #fdf2dc; color: #6b4500; border-radius: 8px; padding: 8px 12px; font-size: 13px; margin-bottom: 14px; display: none; }
+  body { margin: 0; font: 16px/1.5 var(--body); color: var(--ink); background: var(--canvas); -webkit-font-smoothing: antialiased; }
+  :focus-visible { outline: 3px solid var(--gold); outline-offset: 2px; }
+  .wrap { max-width: 500px; margin: 0 auto; padding: 36px 20px 48px; }
+  .test { background: #fdf3d0; color: #6b5000; border-radius: 12px; padding: 9px 13px; font-size: 14px; margin-bottom: 18px; display: none; }
+  .biz { font-weight: 700; color: var(--forest); font-size: 15px; margin: 0 0 6px; }
+  h1 { font: 750 clamp(30px, 7vw, 38px)/1.05 var(--display); letter-spacing: -.035em; margin: 0 0 10px; }
+  .lede { color: var(--muted); margin: 0 0 24px; }
+  .lede b { color: var(--ink); }
+
+  .card { aspect-ratio: 1.586; border-radius: 20px; padding: 22px 24px; color: #e6f1eb; position: relative; overflow: hidden;
+          background: linear-gradient(135deg, #0e4f38 0%, #0a3a29 60%, #082d20 100%); box-shadow: 0 20px 40px rgba(10,58,41,.28);
+          display: flex; flex-direction: column; margin-bottom: 26px; }
+  .card::after { content: ""; position: absolute; right: -60px; top: -80px; width: 260px; height: 260px; border-radius: 50%;
+                 background: radial-gradient(closest-side, rgba(244,196,48,.22), transparent); }
+  .card .top { display: flex; justify-content: space-between; align-items: center; position: relative; z-index: 1; }
+  .card .who { font-weight: 650; font-size: 15px; max-width: 70%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip { width: 42px; height: 32px; border-radius: 7px; background: linear-gradient(135deg, #f7d968, #e2a90c); }
+  .card .digits { margin-top: auto; font: 600 clamp(18px, 5vw, 22px)/1 var(--display); letter-spacing: .14em; position: relative; z-index: 1; }
+  .card .row { display: flex; justify-content: space-between; margin-top: 14px; font-size: 13px; color: #a9c6b8; position: relative; z-index: 1; gap: 12px; }
+  .card .row b { display: block; color: #fff; font-weight: 600; font-size: 14.5px; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  form { background: #fff; border: 1px solid var(--line); border-radius: 20px; padding: 22px; }
+  label.f { display: block; font-weight: 650; font-size: 14px; margin: 0 0 6px; }
+  label.f + input { margin-bottom: 16px; }
+  .opt { color: var(--muted); font-weight: 400; }
+  input[type=text], input[type=email], input[type=tel] { width: 100%; font: inherit; padding: 12px 14px; border: 1px solid var(--line-strong); border-radius: 12px; }
+  input:focus { outline: none; border-color: var(--forest); box-shadow: 0 0 0 4px var(--forest-soft); }
+  .consent { display: grid; grid-template-columns: 22px 1fr; gap: 10px; align-items: start; background: #f5f8f6; border: 1px solid var(--line);
+             border-radius: 14px; padding: 14px; font-size: 14.5px; cursor: pointer; margin-top: 4px; }
+  .consent input { width: 20px; height: 20px; margin: 1px 0 0; accent-color: var(--forest); }
+  .err { display: none; margin-top: 14px; background: #fde8e8; color: #9f1d22; border-radius: 12px; padding: 11px 14px; font-size: 14.5px; }
+  button { width: 100%; margin-top: 18px; font: inherit; font-weight: 700; font-size: 16px; padding: 14px; border-radius: 13px; border: none;
+           background: var(--forest); color: #fff; cursor: pointer; }
+  button:hover:not(:disabled) { background: var(--forest-hover); }
+  button:disabled { opacity: .55; cursor: not-allowed; }
+  .safe { display: flex; gap: 10px; align-items: flex-start; color: var(--muted); font-size: 13.5px; margin-top: 16px; }
+  .safe svg { flex: none; margin-top: 2px; color: var(--forest); }
 </style>
 </head>
 <body>
-<div class="box">
+<main class="wrap">
   <div id="test" class="test">Test mode: use a Paystack test card. No real money moves.</div>
-  <div class="biz" id="biz"></div>
+  <p class="biz" id="biz"></p>
   <h1>Save your card for automatic payments</h1>
-  <p class="lead">Pay <b id="amt">a small amount</b> once by card to confirm it<span id="refund">. It's refunded straight away</span>.
-    After that, agreed payments are charged to this card automatically, without you approving each one.</p>
+  <p class="lede">You'll pay <b id="amt">a small amount</b> once to confirm the card<span id="refund">, and it's refunded straight away</span>. After that, payments you've agreed to are charged to it without a prompt each time.</p>
+
+  <div class="card" aria-hidden="true">
+    <div class="top"><span class="who" id="card-biz"></span><span class="chip"></span></div>
+    <div class="digits">•••• •••• •••• ••••</div>
+    <div class="row"><div>Card holder<b id="card-name">Your name</b></div><div style="text-align:right">Phone<b id="card-phone">0XX XXX XXXX</b></div></div>
+  </div>
 
   <form id="form" novalidate>
-    <label for="name">Full name</label>
+    <label class="f" for="name">Full name</label>
     <input id="name" type="text" autocomplete="name" maxlength="80" required>
-    <label for="phone">Phone number <span style="font-weight:400;color:#6a7480">(the one we have for you)</span></label>
+    <label class="f" for="phone">Phone number <span class="opt">(the one we have for you)</span></label>
     <input id="phone" type="tel" autocomplete="tel" placeholder="024 123 4567" required>
-    <label for="email">Email</label>
+    <label class="f" for="email">Email</label>
     <input id="email" type="email" autocomplete="email" required>
     <label class="consent"><input id="consent" type="checkbox"><span id="consent-text"></span></label>
-    <div id="err" class="err"></div>
-    <button id="go" type="submit">Continue to secure card payment</button>
+    <div id="err" class="err" role="alert"></div>
+    <button id="go" type="submit">Continue to Paystack</button>
+    <p class="safe">
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>
+      You'll type your card details on Paystack's secure page. This business never sees your full card number.
+    </p>
   </form>
-  <p class="small">You'll enter your card details on Paystack's secure page. We never see your full card number.</p>
-</div>
+</main>
 <script>
 const token = location.pathname.split("/").filter(Boolean).pop();
 const $ = (id) => document.getElementById(id);
 function showError(text) { const e = $("err"); e.textContent = text; e.style.display = "block"; }
 
 fetch(`/api/public/save-card/${token}`).then(r => r.ok ? r.json() : Promise.reject()).then(info => {
-  $("biz").textContent = info.business;
+  $("biz").textContent = info.business; $("card-biz").textContent = info.business;
   document.title = "Save your card · " + info.business;
   $("amt").textContent = info.verify_amount_text;
   $("refund").hidden = !info.refund;
   $("consent-text").textContent = info.consent;
   $("test").style.display = info.live ? "none" : "block";
-}).catch(() => { showError("This link is not valid any more. Please ask for a new one."); $("go").disabled = true; });
+}).catch(() => { showError("This link doesn't work any more. Ask the business for a new one."); $("go").disabled = true; });
+
+$("name").addEventListener("input", (e) => { $("card-name").textContent = e.target.value.trim() || "Your name"; });
+$("phone").addEventListener("input", (e) => { $("card-phone").textContent = e.target.value.trim() || "0XX XXX XXXX"; });
 
 $("form").addEventListener("submit", async (e) => {
   e.preventDefault();
   $("err").style.display = "none";
-  if (!$("name").value.trim() || !$("phone").value.trim() || !$("email").value.trim()) { showError("Please fill in every field."); return; }
-  if (!$("consent").checked) { showError("Please tick the box to agree before continuing."); return; }
-  $("go").disabled = true; $("go").textContent = "Opening secure payment…";
+  if (!$("name").value.trim() || !$("phone").value.trim() || !$("email").value.trim()) { showError("Fill in your name, phone number and email."); return; }
+  if (!$("consent").checked) { showError("Tick the box to agree before you continue."); return; }
+  $("go").disabled = true; $("go").textContent = "Opening Paystack…";
   try {
     const res = await fetch(`/api/public/save-card/${token}`, { method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: $("name").value, phone: $("phone").value, email: $("email").value, consent: true }) });
     const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Something went wrong. Please try again.");
+    if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Something went wrong. Try again.");
     window.location.href = body.authorization_url;
   } catch (err) {
-    showError(err.message); $("go").disabled = false; $("go").textContent = "Continue to secure card payment";
+    showError(err.message); $("go").disabled = false; $("go").textContent = "Continue to Paystack";
   }
 });
 </script>

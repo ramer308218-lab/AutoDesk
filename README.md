@@ -43,11 +43,13 @@ Paste numbers ─► Check list ─► Start ─► queue sends prompts at a ste
    ```bash
    python web.py
    ```
-4. Open **http://127.0.0.1:8000**. Log in with `admin` (or your `DASHBOARD_USER`) and your password.
+4. Open **http://127.0.0.1:8000**. The sign-in page opens: enter `admin` (or your `DASHBOARD_USER`) and your password. You stay signed in on that device for 12 hours, and **Sign out** is at the bottom of the side menu.
+
+   After 8 wrong passwords from one address, sign-in is locked for 15 minutes. Changing `DASHBOARD_PASSWORD` signs everyone out.
 
 ## Using it
 
-1. **Paste numbers** into the box, or **upload a CSV/TXT** file (an Excel export works).
+1. Press **New collection**. **Paste numbers** into the box, or **upload a CSV/TXT** file (an Excel export works).
    One customer per line. After the number you can add an amount, a network, an email or a name, in any order, separated by commas:
    ```
    0241234567
@@ -60,11 +62,11 @@ Paste numbers ─► Check list ─► Start ─► queue sends prompts at a ste
    - how many numbers will be charged, and the total,
    - the count per network,
    - duplicates removed, numbers already paid recently, and lines with problems (each with the reason).
-3. Press **Start charging**, and confirm. You can also choose **Save paused** to start it later.
-4. Watch the batch. Each number moves from *Queued* to *Waiting for PIN*, then to *Paid*, *Failed* or *Expired*.
+3. Press **Start collection**, and confirm. You can also choose **Save as paused** to start it later.
+4. Watch the collection: the large gold figure shows how much has come in, and the bar below it shows paid, waiting, failed and queued customers. Each number moves from *Queued* to *Waiting for PIN*, then to *Paid*, *Failed* or *Expired*.
    - **Pause / Resume**: stops or restarts sending new prompts. Prompts already sent stay valid.
    - **Retry failed**: sends new prompts to failed and expired numbers only.
-   - **Cancel**: numbers not yet prompted are skipped.
+   - **Cancel collection**: numbers not yet prompted are skipped.
    - **Download CSV**: every number with its status, Paystack reference and reason.
 
 ## How it stops anyone being charged twice
@@ -91,14 +93,14 @@ The dashboard works **without** a webhook: it checks each charge with Paystack e
 
 ## Running it on a server
 
-- Keep `WEB_HOST=127.0.0.1` and put the dashboard behind **HTTPS** (for example Caddy or nginx), or reach it through an SSH tunnel. Your password is sent with every request, so don't open it to the internet over plain `http`.
+- Keep `WEB_HOST=127.0.0.1` and put the dashboard behind **HTTPS** (for example Caddy or nginx), or reach it through an SSH tunnel. Don't open the sign-in page to the internet over plain `http`, because your password would travel unencrypted.
 - Run it as a service so it restarts on its own. Swap `bot.py` for `web.py` in the systemd example in the Telegram section.
 - For the card sign-up link, customers must reach `/save-card/…` and `/card/callback` on your https address. Those two pages are public, and everything else stays behind your password.
 - Everything is stored in `bulk.db`. Back it up: it's your record of who paid.
 
 ## Saved cards (automatic, no prompt)
 
-Open the **Saved cards** tab at the top of the dashboard.
+Open **Saved cards** in the side menu.
 
 ### How customers save a card
 
@@ -118,15 +120,15 @@ If your website or app already stores Paystack saved-card codes (`AUTH_…`), op
 
 ### Charging saved cards in a batch
 
-In **New batch**, set **Charge by** to one of:
+In **New collection**, set **Charge by** to one of:
 
 | Option | What happens |
 |---|---|
 | MoMo prompt | Everyone gets a MoMo prompt (as before) |
-| Saved card if they have one, otherwise MoMo prompt | Customers with a saved card are charged on the card, with no prompt. Everyone else gets a MoMo prompt |
+| Saved card first | Customers with a saved card are charged on the card, with no prompt. Everyone else gets a MoMo prompt |
 | Saved card only | Only customers with a saved card are charged. The rest are skipped |
 
-**Check list** shows how many will go by card and how many by MoMo. The batch table's **Charged by** column shows the card (e.g. *Visa •••• 4081*) or the network.
+**Check list** shows how many will go by card and how many by MoMo. The collection table's **Charged by** column shows the card (e.g. *Visa •••• 4081*) or the network.
 
 Sometimes the customer's bank still wants them to confirm a card charge. The row then shows **Needs bank check** with a **Copy link** button: send that link to the customer. The dashboard checks every few minutes, and marks the charge *Expired* if it isn't done within `CARD_CHECK_TIMEOUT_HOURS` (24 by default). While a bank check is open, that number won't be charged again.
 
@@ -134,9 +136,26 @@ All the double-charge protection above applies to cards too. If a customer asks 
 
 **Be clear with customers.** Tell them what you'll charge and how often, and how to stop it. Card customers who don't recognise a charge can dispute it with their bank, and disputes cost you money.
 
+## Hosting on Render
+
+The dashboard page and its API run as **one** Render web service: the same Python app serves both. `render.yaml` describes it:
+
+- **Instance:** Starter ($7/month). The Free type doesn't work for this app: Render puts free services to sleep after 15 idle minutes, which would stop a running queue, and it wipes their files.
+- **Disk:** a 1 GB persistent disk at `/var/data` (about $0.25/month). `bulk.db`, which holds your batches, payment history and saved cards, lives there, so it survives deploys and restarts.
+- **Auto-deploy:** Render redeploys on every push to `main`.
+- **Health check:** Render checks `/healthz`.
+
+To set it up from the Render dashboard:
+
+1. Choose **New → Blueprint**, pick the GitHub repo, then **Apply**.
+2. When Render asks, fill in `PAYSTACK_SECRET_KEY`, `DASHBOARD_PASSWORD`, `CHARGE_EMAIL` and `BUSINESS_NAME`. Leave `PUBLIC_BASE_URL` empty to use the service's own `https://….onrender.com` address.
+3. Open `https://<your-service>.onrender.com`, and sign in with `DASHBOARD_USER` (default `admin`) and `DASHBOARD_PASSWORD`.
+
+On Render the app listens on `0.0.0.0:$PORT` by itself, and the card sign-up link uses the service's https address. Keep it to **one instance** (the disk already enforces this), because the queue runs inside the web process.
+
 ## Going live
 
-Put your **live secret key** (`sk_live_…`) in `.env` and restart. The header turns red and says **LIVE**. Do a small batch of 2–3 of your own numbers first. Paystack charges its normal fee on each transaction.
+Put your **live secret key** (`sk_live_…`) in `.env` and restart. The badge in the side menu turns red and says **Live mode**. Do a small batch of 2–3 of your own numbers first. Paystack charges its normal fee on each transaction.
 
 ---
 
@@ -191,7 +210,7 @@ Then run `sudo systemctl enable --now autodebit`. For the dashboard, use `web.py
 - **"Paystack asked for a code"**: that wallet needs an extra step the customer must do themselves. The number is marked failed.
 - **"Link not valid" on the card sign-up page**: someone pressed **New link**, or `PUBLIC_BASE_URL` isn't set. Copy the current link from Saved cards.
 - **Card charges fail with "Insufficient funds" or "Declined"**: the card was declined by the bank. Use **Retry failed** later, or charge those customers by MoMo prompt in a new batch.
-- **Browser keeps asking for the password**: check `DASHBOARD_USER` / `DASHBOARD_PASSWORD` in `.env`, and restart after changing them.
+- **"Wrong username or password"**: the username is `DASHBOARD_USER` (default `admin`), not your email. Both values are in `.env` locally, or on the service's Environment page in Render. Restart or redeploy after changing them.
 
 ## Files
 

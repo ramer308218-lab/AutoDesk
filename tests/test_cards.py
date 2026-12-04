@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from bulk_store import BulkStore  # noqa: E402
 from card_signup import CardSignups, SignupError, parse_card_import  # noqa: E402
 from parsing import parse_bulk_list  # noqa: E402
-from test_bulk import AUTH, Clock, FakePaystack, make_config, statuses  # noqa: E402
+from test_bulk import Clock, FakePaystack, make_config, sign_in, statuses  # noqa: E402
 from web import create_app  # noqa: E402
 from bulk_queue import BulkQueue  # noqa: E402
 
@@ -92,7 +92,7 @@ def test_signup_saves_card_once_and_refunds_once(tmp_path):
     assert init["channels"] == ["card"] and init["amount_pesewas"] == 10
     assert init["callback_url"] == "https://pay.example.com/card/callback"
     assert init["metadata"]["purpose"] == "save-card"
-    assert first == (True, "Your card is saved.") and second[0] is True
+    assert first[0] is True and "can now charge it" in first[1] and second[0] is True
     card = store.active_card("0241234567")
     assert card["authorization_code"] == "AUTH_abc123" and card["email"] == "ama@example.com"
     assert card["consent_text"].startswith("I authorise") and card["name"] == "Ama Mensah"
@@ -237,7 +237,8 @@ def test_cards_api_signup_page_and_callback(tmp_path):
     app = create_app(config, paystack=fake, run_queue=False)
     client = TestClient(app)
     with client:
-        data = client.get("/api/cards", auth=AUTH).json()
+        sign_in(client)
+        data = client.get("/api/cards").json()
         link = data["signup_link"]
         assert link.startswith("https://pay.example.com/save-card/") and data["total"] == 0
         token = link.rsplit("/", 1)[1]
@@ -260,28 +261,29 @@ def test_cards_api_signup_page_and_callback(tmp_path):
         done = client.get(f"/card/callback?reference={ref}&trxref={ref}")
         assert done.status_code == 200 and "Card saved" in done.text
 
-        cards = client.get("/api/cards", auth=AUTH).json()
+        cards = client.get("/api/cards").json()
         assert cards["total"] == 1 and cards["cards"][0]["card"] == "Visa •••• 4081"
         assert cards["cards"][0]["expiry"] == "12/30"
 
         # preview with card_first counts the saved card separately
-        p = client.post("/api/batches/preview", auth=AUTH, json={
+        p = client.post("/api/batches/preview", json={
             "text": "0241234567\n0201234567", "default_amount": "30", "charge_by": "card_first"}).json()
         assert p["by_card"] == 1 and p["by_momo"] == 1 and p["networks"] == {"Telecel Cash": 1}
 
-        imp = client.post("/api/cards/import", auth=AUTH, json={
+        imp = client.post("/api/cards/import", json={
             "text": "0201234567, kofi@x.com, AUTH_k1\n0261234567, AUTH_x"}).json()
         assert imp["imported"] == 1 and imp["error_count"] == 1
 
         # rotate link: old one stops working
-        new_link = client.post("/api/cards/rotate-link", auth=AUTH).json()["signup_link"]
+        new_link = client.post("/api/cards/rotate-link").json()["signup_link"]
         assert new_link != link
         assert client.get(f"/api/public/save-card/{token}").status_code == 404
 
-        card_id = client.get("/api/cards", auth=AUTH).json()["cards"][0]["id"]
-        assert client.post(f"/api/cards/{card_id}/remove", auth=AUTH).json() == {"ok": True}
-        assert client.get("/api/status", auth=AUTH).json()["saved_cards"] == 1
-        assert client.get("/api/cards", auth=AUTH).status_code == 200
+        card_id = client.get("/api/cards").json()["cards"][0]["id"]
+        assert client.post(f"/api/cards/{card_id}/remove").json() == {"ok": True}
+        assert client.get("/api/status").json()["saved_cards"] == 1
+        assert client.get("/api/cards").status_code == 200
+        client.cookies.clear()
         assert client.get("/api/cards").status_code == 401
 
 
@@ -305,7 +307,8 @@ def test_webhook_saves_card_and_signup_disabled_without_public_url(tmp_path):
     config2 = make_config(tmp_path / "other")          # no PUBLIC_BASE_URL
     app2 = create_app(config2, paystack=CardPaystack(), run_queue=False)
     with TestClient(app2) as client:
-        assert client.get("/api/cards", auth=AUTH).json()["signup_link"] is None
-        assert client.post("/api/cards/rotate-link", auth=AUTH).status_code == 400
+        sign_in(client)
+        assert client.get("/api/cards").json()["signup_link"] is None
+        assert client.post("/api/cards/rotate-link").status_code == 400
         token = app2.state.signups.link_token()
         assert client.get(f"/api/public/save-card/{token}").status_code == 404
