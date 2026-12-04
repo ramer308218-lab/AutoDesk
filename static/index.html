@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Auto-debit dashboard</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --card: #fff; --line: #e3e6ea; --text: #1d232b; --muted: #6a7480;
+    --accent: #1f5fbf; --accent-soft: #e8f0fc;
+    --ok: #157a4a; --ok-soft: #e4f4ec; --bad: #b3261e; --bad-soft: #fbe9e7;
+    --warn: #9a6200; --warn-soft: #fdf2dc; --info: #1f5fbf; --info-soft: #e8f0fc;
+    --grey-soft: #eef0f2; --radius: 10px;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+         background: var(--bg); color: var(--text); }
+  header { background: var(--card); border-bottom: 1px solid var(--line); padding: 12px 24px;
+           display: flex; align-items: center; gap: 14px; flex-wrap: wrap; position: sticky; top: 0; z-index: 5; }
+  header h1 { font-size: 17px; margin: 0; }
+  .mode { font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 99px; letter-spacing: .03em; }
+  .mode.test { background: var(--warn-soft); color: var(--warn); }
+  .mode.live { background: var(--bad); color: #fff; }
+  .hstat { color: var(--muted); font-size: 13px; margin-left: auto; display: flex; gap: 16px; flex-wrap: wrap; }
+  .hstat b { color: var(--text); font-weight: 600; }
+  main { max-width: 1280px; margin: 0 auto; padding: 20px 24px 60px; }
+  .grid { display: grid; grid-template-columns: minmax(340px, 5fr) 7fr; gap: 20px; align-items: start; }
+  @media (max-width: 900px) { .grid { grid-template-columns: minmax(0, 1fr); } header .hstat { margin-left: 0; } }
+  @media (max-width: 520px) { main { padding: 12px 10px 40px; } header { padding: 10px 12px; } .card { padding: 14px; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px; min-width: 0; }
+  .card h2 { font-size: 15px; margin: 0 0 14px; }
+  label { display: block; font-weight: 600; font-size: 13px; margin: 12px 0 5px; }
+  .hint { color: var(--muted); font-weight: 400; font-size: 12px; }
+  input[type=text], input[type=number], input[type=search], textarea {
+    width: 100%; font: inherit; padding: 8px 10px; border: 1px solid #cdd2d8; border-radius: 7px; background: #fff; }
+  textarea { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; resize: vertical; min-height: 190px; }
+  input:focus, textarea:focus { outline: 2px solid var(--accent-soft); border-color: var(--accent); }
+  .row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+  .row > .grow { flex: 1; }
+  .inline-num { width: 70px !important; display: inline-block; padding: 5px 7px !important; }
+  button { white-space: nowrap; font: inherit; font-weight: 600; border-radius: 7px; padding: 8px 14px; cursor: pointer;
+           border: 1px solid #cdd2d8; background: #fff; color: var(--text); }
+  button:hover:not(:disabled) { border-color: #9aa3ad; }
+  button:disabled { opacity: .45; cursor: not-allowed; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button.primary.live { background: var(--bad); border-color: var(--bad); }
+  button.danger { color: var(--bad); }
+  button.small { padding: 5px 10px; font-size: 13px; }
+  .filelabel { display: inline-block; margin: 0; font-weight: 600; padding: 5px 10px; font-size: 13px;
+               border: 1px solid #cdd2d8; border-radius: 7px; cursor: pointer; background: #fff; }
+  .filelabel input { display: none; }
+  .preview { margin-top: 16px; border-top: 1px solid var(--line); padding-top: 14px; }
+  .preview.stale { opacity: .5; }
+  .big { display: flex; gap: 26px; margin-bottom: 10px; }
+  .big div span { display: block; color: var(--muted); font-size: 12px; }
+  .big div b { font-size: 22px; }
+  .chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 6px 0; }
+  .chip { background: var(--grey-soft); border-radius: 99px; padding: 2px 10px; font-size: 12px; }
+  .note { font-size: 13px; color: var(--muted); margin: 6px 0; }
+  .problems { max-height: 180px; overflow: auto; border: 1px solid var(--line); border-radius: 7px; margin-top: 6px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 9px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; background: #fafbfc; position: sticky; top: 0; }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  tr.clickable { cursor: pointer; }
+  tr.clickable:hover td { background: #f8f9fb; }
+  tr.selected td { background: var(--accent-soft) !important; }
+  .pill { display: inline-block; font-size: 12px; font-weight: 600; border-radius: 99px; padding: 1px 9px; white-space: nowrap; }
+  .s-paid { background: var(--ok-soft); color: var(--ok); }
+  .s-failed { background: var(--bad-soft); color: var(--bad); }
+  .s-expired { background: var(--warn-soft); color: var(--warn); }
+  .s-prompted, .s-sending, .s-running { background: var(--info-soft); color: var(--info); }
+  .s-queued, .s-paused, .s-skipped, .s-cancelled, .s-done { background: var(--grey-soft); color: #4b5560; }
+  .s-done { background: var(--ok-soft); color: var(--ok); }
+  .bar { height: 7px; background: var(--grey-soft); border-radius: 99px; overflow: hidden; display: flex; min-width: 90px; }
+  .bar i { display: block; height: 100%; }
+  .bar .b-paid { background: var(--ok); } .bar .b-bad { background: #d9776f; } .bar .b-other { background: #b8c0c8; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin: 14px 0; }
+  .tile { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .tile span { display: block; font-size: 12px; color: var(--muted); }
+  .tile b { font-size: 19px; font-variant-numeric: tabular-nums; }
+  .tile small { color: var(--muted); }
+  .tabs { display: flex; gap: 4px; flex-wrap: wrap; margin: 6px 0 10px; }
+  .tabs button { border-radius: 99px; padding: 4px 12px; font-size: 13px; font-weight: 500; }
+  .tabs button.on { background: var(--text); color: #fff; border-color: var(--text); }
+  .scroll { overflow-x: auto; }
+  .muted { color: var(--muted); }
+  .msg { color: var(--muted); font-size: 13px; max-width: 320px; }
+  .empty { color: var(--muted); padding: 22px; text-align: center; }
+  #detail { margin-top: 20px; }
+  .detail-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .detail-head h2 { margin: 0; }
+  .detail-head .actions { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+  .pager { display: flex; align-items: center; gap: 10px; justify-content: flex-end; margin-top: 10px; }
+  #toast { position: fixed; bottom: 22px; left: 50%; transform: translateX(-50%); background: #1d232b; color: #fff;
+           padding: 10px 16px; border-radius: 8px; font-size: 14px; display: none; max-width: 90vw; z-index: 20; }
+  #toast.err { background: var(--bad); }
+  nav.views { display: flex; gap: 4px; }
+  nav.views button { border: none; background: none; padding: 6px 12px; border-radius: 7px; color: var(--muted); }
+  nav.views button.on { background: var(--grey-soft); color: var(--text); }
+  select { font: inherit; padding: 8px 10px; border: 1px solid #cdd2d8; border-radius: 7px; background: #fff; width: 100%; }
+  .s-action { background: #f3e8fd; color: #6b2fa3; }
+  .linkbox { display: flex; gap: 8px; align-items: center; margin: 10px 0; }
+  .linkbox input { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 13px; background: #fafbfc; }
+  details summary { cursor: pointer; font-weight: 600; }
+  .stack > * + * { margin-top: 20px; }
+  .warnbox { background: var(--warn-soft); color: #6b4500; border-radius: 8px; padding: 9px 12px; font-size: 13px; margin-top: 10px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Auto-debit</h1>
+  <span id="mode" class="mode test">TEST</span>
+  <nav class="views">
+    <button id="nav-bulk" class="on">Bulk debits</button>
+    <button id="nav-cards">Saved cards <span id="nav-cards-n" class="muted"></span></button>
+  </nav>
+  <div class="hstat">
+    <span>Waiting for approval: <b id="h-open">0</b></span>
+    <span>Pace: <b id="h-pace">–</b>/min</span>
+    <span>Webhook: <b id="h-hook">–</b></span>
+  </div>
+</header>
+
+<main>
+ <div id="view-bulk">
+  <div class="grid">
+    <section class="card">
+      <h2>New batch</h2>
+      <div class="row">
+        <div class="grow"><label for="name">Batch name <span class="hint">optional</span></label>
+          <input id="name" type="text" maxlength="80" placeholder="e.g. December dues"></div>
+        <div style="width:150px"><label for="amount">Amount for everyone</label>
+          <input id="amount" type="text" inputmode="decimal" placeholder="GH₵ e.g. 30"></div>
+      </div>
+      <label for="numbers">Numbers <span class="hint">one per line. After the number you can add an amount, network, email or name, separated by commas</span></label>
+      <textarea id="numbers" spellcheck="false" placeholder="0241234567&#10;0201234567, 50&#10;0551234987, 30, Ama Mensah&#10;+233 26 123 4567, airteltigo"></textarea>
+      <div class="row" style="margin-top:6px">
+        <label class="filelabel">Upload CSV / TXT<input id="file" type="file" accept=".csv,.txt,text/csv,text/plain"></label>
+        <span id="linecount" class="muted" style="font-size:13px">0 lines</span>
+      </div>
+      <label for="chargeby">Charge by</label>
+      <select id="chargeby">
+        <option value="momo">MoMo prompt (customer approves with PIN)</option>
+        <option value="card_first">Saved card if they have one, otherwise MoMo prompt</option>
+        <option value="card_only">Saved card only (skip numbers without a card)</option>
+      </select>
+      <div class="note" style="margin-top:12px">
+        Skip numbers that already paid in the last
+        <input id="skiphours" class="inline-num" type="number" min="0" value="24"> hours
+      </div>
+      <div class="row" style="margin-top:12px">
+        <button id="check" class="primary">Check list</button>
+        <span class="hint">Nothing is charged until you press Start.</span>
+      </div>
+      <div id="preview" class="preview" hidden></div>
+    </section>
+
+    <section class="card">
+      <h2>Batches</h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>#</th><th>Name</th><th>Status</th><th>Progress</th><th class="num">Paid</th><th class="num">Total</th></tr></thead>
+          <tbody id="batches"><tr><td colspan="6" class="empty">No batches yet.</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+
+  <section id="detail" class="card" hidden>
+    <div class="detail-head">
+      <h2 id="d-title"></h2>
+      <span id="d-status" class="pill"></span>
+      <div class="actions">
+        <button id="d-pause" class="small">Pause</button>
+        <button id="d-retry" class="small">Retry failed</button>
+        <button id="d-cancel" class="small danger">Cancel</button>
+        <button id="d-export" class="small">Download CSV</button>
+      </div>
+    </div>
+    <div class="tiles" id="d-tiles"></div>
+    <div class="row">
+      <div class="tabs" id="d-tabs"></div>
+      <div class="grow"></div>
+      <input id="d-search" type="search" placeholder="Search number, name or reference" style="max-width:280px">
+    </div>
+    <div class="scroll">
+      <table>
+        <thead><tr><th class="num">Line</th><th>Number</th><th>Name</th><th>Charged by</th><th class="num">Amount</th><th>Status</th><th>Details</th><th class="num">Try</th></tr></thead>
+        <tbody id="d-items"></tbody>
+      </table>
+    </div>
+    <div class="pager">
+      <span id="d-range" class="muted"></span>
+      <button id="d-prev" class="small">‹ Prev</button>
+      <button id="d-next" class="small">Next ›</button>
+    </div>
+  </section>
+ </div>
+
+ <div id="view-cards" class="stack" hidden>
+  <section class="card">
+    <h2>Card sign-up link</h2>
+    <p class="note" style="margin-top:0">Send this link to customers (SMS, WhatsApp, email). They enter their details, agree,
+      and pay <b id="c-verify">GH₵0.10</b> once by card to confirm it<span id="c-refund">, which is refunded automatically</span>.
+      Their card is then saved, and batches set to <i>Saved card</i> charge it without a prompt.</p>
+    <div id="c-linkwrap" class="linkbox">
+      <input id="c-link" type="text" readonly>
+      <button id="c-copy" class="small">Copy</button>
+      <button id="c-rotate" class="small" title="The old link stops working">New link</button>
+    </div>
+    <div id="c-nolink" class="warnbox" hidden>To use the sign-up link, set <b>PUBLIC_BASE_URL</b> in .env to the
+      https address where customers can reach this server, then restart. You can still import saved cards below.</div>
+  </section>
+
+  <section class="card">
+    <div class="row">
+      <h2 style="margin:0">Saved cards <span id="c-total" class="muted"></span></h2>
+      <div class="grow"></div>
+      <input id="c-search" type="search" placeholder="Search name, number, email or last 4 digits" style="max-width:300px">
+    </div>
+    <div class="scroll" style="margin-top:12px">
+      <table>
+        <thead><tr><th>Name</th><th>Number</th><th>Email</th><th>Card</th><th>Bank</th><th>Expires</th><th>Added by</th><th>Saved</th><th></th></tr></thead>
+        <tbody id="c-rows"></tbody>
+      </table>
+    </div>
+    <div class="pager">
+      <span id="c-range" class="muted"></span>
+      <button id="c-prev" class="small">‹ Prev</button>
+      <button id="c-next" class="small">Next ›</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <details>
+      <summary>Import cards your system already saved</summary>
+      <p class="note">If your website or app already keeps Paystack saved-card codes, paste them here, one customer per line:
+        <code>phone, email, AUTH_code, name</code>. The email must be the one the card was saved with.</p>
+      <textarea id="c-import" spellcheck="false" style="min-height:120px" placeholder="0241234567, ama@example.com, AUTH_72btv547, Ama Mensah"></textarea>
+      <div class="row" style="margin-top:8px"><button id="c-import-btn" class="primary">Import</button><span id="c-import-result" class="note"></span></div>
+    </details>
+  </section>
+ </div>
+</main>
+<div id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const fmt = (n) => Number(n || 0).toLocaleString("en-GH");
+const STATUS_TEXT = { queued: "Queued", sending: "Sending", prompted: "Waiting for PIN", paid: "Paid",
+  failed: "Failed", expired: "Expired", action: "Needs bank check", skipped: "Skipped", cancelled: "Cancelled",
+  running: "Running", paused: "Paused", done: "Done" };
+const TABS = [["", "All"], ["queued", "Queued"], ["open", "Waiting for customer"], ["paid", "Paid"],
+  ["problem", "Failed / expired"], ["skipped", "Skipped"], ["cancelled", "Cancelled"]];
+
+let state = { live: false, checked: null, selected: null, tab: "", page: 1, search: "" };
+
+function el(tag, props = {}, ...kids) {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "class") node.className = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (v !== undefined && v !== null) node.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid !== null && kid !== undefined)
+    node.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  return node;
+}
+const pill = (status) => el("span", { class: "pill s-" + status }, STATUS_TEXT[status] || status);
+
+function toast(text, isError = false) {
+  const t = $("toast");
+  t.textContent = text; t.className = isError ? "err" : ""; t.style.display = "block";
+  clearTimeout(toast.timer); toast.timer = setTimeout(() => (t.style.display = "none"), 4500);
+}
+
+async function api(path, options = {}) {
+  const res = await fetch(path, { headers: { "Content-Type": "application/json" }, ...options });
+  let body = null;
+  try { body = await res.json(); } catch { /* not json */ }
+  if (!res.ok) {
+    const detail = body && body.detail;
+    throw new Error(typeof detail === "string" ? detail : Array.isArray(detail) ? detail.map(d => d.msg).join("; ") : "Request failed (" + res.status + ")");
+  }
+  return body;
+}
+
+function listPayload() {
+  return { text: $("numbers").value, default_amount: $("amount").value,
+           skip_paid_hours: Number($("skiphours").value || 0), charge_by: $("chargeby").value };
+}
+
+// --- new batch ---------------------------------------------------------------------------
+function markStale() {
+  const lines = $("numbers").value.split(/\r?\n/).filter(l => l.trim()).length;
+  $("linecount").textContent = fmt(lines) + (lines === 1 ? " line" : " lines");
+  if (state.checked) { state.checked = null; $("preview").classList.add("stale");
+    const start = $("start"); if (start) { start.disabled = true; start.textContent = "Check the list again first"; } }
+}
+["numbers", "amount", "skiphours", "chargeby"].forEach(id => $(id).addEventListener("input", markStale));
+
+$("file").addEventListener("change", async (e) => {
+  const file = e.target.files[0]; if (!file) return;
+  if (file.size > 2_000_000) { toast("That file is too big (max 2 MB).", true); return; }
+  $("numbers").value = await file.text(); e.target.value = ""; markStale();
+  toast("Loaded " + file.name);
+});
+
+$("check").addEventListener("click", async () => {
+  const btn = $("check"); btn.disabled = true;
+  try {
+    const result = await api("/api/batches/preview", { method: "POST", body: JSON.stringify(listPayload()) });
+    state.checked = result; renderPreview(result);
+  } catch (err) { toast(err.message, true); }
+  finally { btn.disabled = false; }
+});
+
+function renderPreview(p) {
+  const box = $("preview"); box.hidden = false; box.classList.remove("stale"); box.replaceChildren();
+  box.append(el("div", { class: "big" },
+    el("div", {}, el("span", {}, "Numbers to charge"), el("b", {}, fmt(p.to_charge))),
+    el("div", {}, el("span", {}, "Total"), el("b", {}, p.total_text))));
+  const chips = [];
+  if (p.by_card) chips.push(el("span", { class: "chip" }, "Saved card · " + fmt(p.by_card)));
+  for (const [n, c] of Object.entries(p.networks)) chips.push(el("span", { class: "chip" }, n + " prompt · " + fmt(c)));
+  box.append(el("div", { class: "chips" }, chips));
+  const removed = [];
+  if (p.duplicates) removed.push(fmt(p.duplicates) + " duplicate" + (p.duplicates > 1 ? "s" : "") + " removed");
+  if (p.already_paid) removed.push(fmt(p.already_paid) + " already paid recently (will be skipped)");
+  if (p.error_count) removed.push(fmt(p.error_count) + " line" + (p.error_count > 1 ? "s" : "") + " with problems (not included)");
+  if (p.no_card) removed.push(fmt(p.no_card) + " without a saved card (skipped)");
+  if (p.header_skipped) removed.push("header row ignored");
+  if (removed.length) box.append(el("div", { class: "note" }, removed.join(" · ")));
+  if (p.errors.length) {
+    box.append(el("div", { class: "problems" }, el("table", {},
+      el("thead", {}, el("tr", {}, el("th", { class: "num" }, "Line"), el("th", {}, "Text"), el("th", {}, "Problem"))),
+      el("tbody", {}, p.errors.map(e => el("tr", {}, el("td", { class: "num" }, e.line), el("td", {}, e.text), el("td", {}, e.reason)))))));
+  }
+  if (state.live && p.to_charge) box.append(el("div", { class: "warnbox" }, "LIVE mode: each customer gets a real prompt and real money moves."));
+  const start = el("button", { id: "start", class: "primary" + (state.live ? " live" : ""), onclick: () => createBatch(true) },
+    "Start charging " + fmt(p.to_charge) + " numbers");
+  const later = el("button", { onclick: () => createBatch(false) }, "Save paused");
+  if (!p.to_charge) { start.disabled = true; later.disabled = true; }
+  box.append(el("div", { class: "row", style: "margin-top:12px" }, start, later));
+}
+
+async function createBatch(start) {
+  const p = state.checked; if (!p) return;
+  if (start && !confirm(`Send debit prompts to ${fmt(p.to_charge)} numbers, ${p.total_text} in total?` +
+      (state.live ? "\n\nLIVE mode: real money." : "\n\nTest mode: no real money."))) return;
+  try {
+    const batch = await api("/api/batches", { method: "POST",
+      body: JSON.stringify({ ...listPayload(), name: $("name").value, start }) });
+    toast(start ? `Batch #${batch.id} started` : `Batch #${batch.id} saved, paused`);
+    $("numbers").value = ""; $("name").value = ""; markStale(); $("preview").hidden = true;
+    state.selected = batch.id; state.tab = ""; state.page = 1; state.search = ""; $("d-search").value = "";
+    await refresh();
+  } catch (err) { toast(err.message, true); }
+}
+
+// --- batches list ------------------------------------------------------------------------
+function progressBar(b) {
+  const c = b.counts, total = b.total || 1;
+  const paid = c.paid || 0, bad = (c.failed || 0) + (c.expired || 0), other = (c.skipped || 0) + (c.cancelled || 0);
+  return el("div", { class: "bar", title: `${fmt(b.done)} of ${fmt(b.total)} finished` },
+    el("i", { class: "b-paid", style: `width:${paid / total * 100}%` }),
+    el("i", { class: "b-bad", style: `width:${bad / total * 100}%` }),
+    el("i", { class: "b-other", style: `width:${other / total * 100}%` }));
+}
+
+function renderBatches(list) {
+  const body = $("batches"); body.replaceChildren();
+  if (!list.length) { body.append(el("tr", {}, el("td", { colspan: 6, class: "empty" }, "No batches yet."))); return; }
+  for (const b of list) {
+    body.append(el("tr", { class: "clickable" + (b.id === state.selected ? " selected" : ""),
+        onclick: () => { state.selected = b.id; state.tab = ""; state.page = 1; state.search = ""; $("d-search").value = ""; refresh(); } },
+      el("td", {}, b.id), el("td", {}, b.name), el("td", {}, pill(b.status)),
+      el("td", {}, progressBar(b), el("small", { class: "muted" }, `${fmt(b.done)} / ${fmt(b.total)}`)),
+      el("td", { class: "num" }, b.paid_text), el("td", { class: "num" }, b.total_text)));
+  }
+}
+
+// --- batch detail ------------------------------------------------------------------------
+function tile(label, value, sub) { return el("div", { class: "tile" }, el("span", {}, label), el("b", {}, value), sub ? el("small", {}, " " + sub) : null); }
+
+function renderDetail(data) {
+  const b = data.batch, c = b.counts;
+  $("detail").hidden = false;
+  $("d-title").textContent = `#${b.id} · ${b.name}`;
+  const st = $("d-status"); st.className = "pill s-" + b.status; st.textContent = STATUS_TEXT[b.status] || b.status;
+  const pause = $("d-pause");
+  pause.textContent = b.status === "paused" ? "Resume" : "Pause";
+  pause.disabled = !["running", "paused"].includes(b.status);
+  const retryable = (c.failed || 0) + (c.expired || 0);
+  $("d-retry").textContent = "Retry failed" + (retryable ? ` (${fmt(retryable)})` : "");
+  $("d-retry").disabled = !retryable || b.status === "cancelled";
+  $("d-cancel").disabled = ["cancelled", "done"].includes(b.status);
+  $("d-tiles").replaceChildren(
+    tile("Paid", fmt(c.paid), b.paid_text),
+    tile("Waiting for customer", fmt((c.prompted || 0) + (c.sending || 0) + (c.action || 0))),
+    tile("Queued", fmt(c.queued)),
+    tile("Failed", fmt(c.failed)),
+    tile("Expired", fmt(c.expired)),
+    tile("Skipped", fmt((c.skipped || 0) + (c.cancelled || 0))));
+  $("d-tabs").replaceChildren(...TABS.map(([key, label]) => el("button", { class: key === state.tab ? "on" : "",
+    onclick: () => { state.tab = key; state.page = 1; refresh(); } }, label)));
+  const body = $("d-items"); body.replaceChildren();
+  if (!data.items.length) body.append(el("tr", {}, el("td", { colspan: 8, class: "empty" }, "Nothing here.")));
+  for (const it of data.items) {
+    const details = el("td", { class: "msg", title: it.reference }, it.message);
+    if (it.auth_url) details.append(" ", el("button", { class: "small", onclick: () => copyText(it.auth_url, "Link copied: send it to " + it.phone) }, "Copy link"));
+    body.append(el("tr", {},
+      el("td", { class: "num muted" }, it.line), el("td", {}, it.phone), el("td", {}, it.name),
+      el("td", {}, it.method === "card" ? it.method_text : it.network), el("td", { class: "num" }, it.amount_text),
+      el("td", {}, pill(it.status)), details, el("td", { class: "num muted" }, it.attempt)));
+  }
+  const from = data.matching ? (data.page - 1) * data.per_page + 1 : 0;
+  const to = Math.min(data.page * data.per_page, data.matching);
+  $("d-range").textContent = `${fmt(from)}–${fmt(to)} of ${fmt(data.matching)}`;
+  $("d-prev").disabled = data.page <= 1;
+  $("d-next").disabled = to >= data.matching;
+}
+
+async function action(name) {
+  const id = state.selected; if (!id) return;
+  if (name === "cancel" && !confirm(`Cancel batch #${id}? Numbers not yet charged will be skipped. Prompts already sent stay valid.`)) return;
+  if (name === "retry" && !confirm("Send new prompts to the failed and expired numbers? Anyone who paid is left alone.")) return;
+  try {
+    const res = await api(`/api/batches/${id}/${name}`, { method: "POST" });
+    if (name === "retry") toast(`${fmt(res.requeued)} numbers queued again`);
+    await refresh();
+  } catch (err) { toast(err.message, true); }
+}
+$("d-pause").addEventListener("click", () => action($("d-pause").textContent === "Resume" ? "resume" : "pause"));
+$("d-retry").addEventListener("click", () => action("retry"));
+$("d-cancel").addEventListener("click", () => action("cancel"));
+$("d-export").addEventListener("click", () => { if (state.selected) window.location = `/api/batches/${state.selected}/export.csv`; });
+$("d-prev").addEventListener("click", () => { state.page--; refresh(); });
+$("d-next").addEventListener("click", () => { state.page++; refresh(); });
+let searchTimer;
+$("d-search").addEventListener("input", (e) => { clearTimeout(searchTimer);
+  searchTimer = setTimeout(() => { state.search = e.target.value; state.page = 1; refresh(); }, 300); });
+
+async function copyText(text, note) {
+  try { await navigator.clipboard.writeText(text); toast(note || "Copied"); }
+  catch { prompt("Copy this:", text); }
+}
+
+// --- views -------------------------------------------------------------------------------
+let view = "bulk";
+function showView(name) {
+  view = name;
+  $("view-bulk").hidden = name !== "bulk"; $("view-cards").hidden = name !== "cards";
+  $("nav-bulk").classList.toggle("on", name === "bulk"); $("nav-cards").classList.toggle("on", name === "cards");
+  refresh();
+}
+$("nav-bulk").addEventListener("click", () => showView("bulk"));
+$("nav-cards").addEventListener("click", () => showView("cards"));
+
+// --- saved cards -------------------------------------------------------------------------
+const cards = { page: 1, search: "" };
+async function loadCards() {
+  const q = new URLSearchParams({ q: cards.search, page: cards.page });
+  const data = await api("/api/cards?" + q);
+  $("c-verify").textContent = data.verify_amount_text;
+  $("c-refund").hidden = !data.refund_verify;
+  $("c-linkwrap").hidden = !data.signup_link; $("c-nolink").hidden = !!data.signup_link;
+  if (data.signup_link && document.activeElement !== $("c-link")) $("c-link").value = data.signup_link;
+  $("c-total").textContent = "(" + fmt(data.total) + ")";
+  const body = $("c-rows"); body.replaceChildren();
+  if (!data.cards.length) body.append(el("tr", {}, el("td", { colspan: 9, class: "empty" },
+    cards.search ? "No saved cards match." : "No saved cards yet. Send customers the sign-up link, or import cards below.")));
+  for (const c of data.cards) {
+    body.append(el("tr", {},
+      el("td", {}, c.name), el("td", {}, c.phone), el("td", {}, c.email), el("td", {}, c.card),
+      el("td", {}, c.bank), el("td", {}, c.expiry), el("td", { class: "muted" }, c.source === "signup" ? "Sign-up link" : "Import"),
+      el("td", { class: "muted" }, c.saved_at.slice(0, 10)),
+      el("td", {}, el("button", { class: "small danger", onclick: () => removeCard(c) }, "Remove"))));
+  }
+  const from = data.total ? (data.page - 1) * data.per_page + 1 : 0, to = Math.min(data.page * data.per_page, data.total);
+  $("c-range").textContent = `${fmt(from)}–${fmt(to)} of ${fmt(data.total)}`;
+  $("c-prev").disabled = data.page <= 1; $("c-next").disabled = to >= data.total;
+}
+async function removeCard(c) {
+  if (!confirm(`Remove the saved card for ${c.name || c.phone}? Future batches will use a MoMo prompt for them instead (or skip them).`)) return;
+  try { await api(`/api/cards/${c.id}/remove`, { method: "POST" }); toast("Card removed"); loadCards(); }
+  catch (err) { toast(err.message, true); }
+}
+$("c-copy").addEventListener("click", () => copyText($("c-link").value, "Sign-up link copied"));
+$("c-rotate").addEventListener("click", async () => {
+  if (!confirm("Make a new sign-up link? The current link will stop working.")) return;
+  try { const r = await api("/api/cards/rotate-link", { method: "POST" }); $("c-link").value = r.signup_link; toast("New link ready"); }
+  catch (err) { toast(err.message, true); }
+});
+$("c-prev").addEventListener("click", () => { cards.page--; loadCards(); });
+$("c-next").addEventListener("click", () => { cards.page++; loadCards(); });
+let cardSearchTimer;
+$("c-search").addEventListener("input", (e) => { clearTimeout(cardSearchTimer);
+  cardSearchTimer = setTimeout(() => { cards.search = e.target.value; cards.page = 1; loadCards(); }, 300); });
+$("c-import-btn").addEventListener("click", async () => {
+  try {
+    const r = await api("/api/cards/import", { method: "POST", body: JSON.stringify({ text: $("c-import").value }) });
+    let text = `${fmt(r.imported)} imported.`;
+    if (r.error_count) text += ` ${fmt(r.error_count)} line(s) skipped: ` + r.errors.slice(0, 5).map(e => `line ${e.line} (${e.reason})`).join("; ");
+    $("c-import-result").textContent = text;
+    if (r.imported) { $("c-import").value = ""; loadCards(); }
+  } catch (err) { toast(err.message, true); }
+});
+
+// --- refresh loop ------------------------------------------------------------------------
+async function refresh() {
+  try {
+    const [status, batches] = await Promise.all([api("/api/status"), api("/api/batches")]);
+    state.live = status.live;
+    const mode = $("mode"); mode.className = "mode " + (status.live ? "live" : "test"); mode.textContent = status.live ? "LIVE" : "TEST";
+    $("h-open").textContent = `${fmt(status.open_prompts)} / ${fmt(status.max_open_prompts)}`;
+    $("h-pace").textContent = fmt(status.send_per_minute);
+    $("h-hook").textContent = status.last_webhook ? "last " + status.last_webhook.slice(11, 16) : "not received yet";
+    $("nav-cards-n").textContent = status.saved_cards ? "(" + fmt(status.saved_cards) + ")" : "";
+    if (view === "cards") { await loadCards(); return; }
+    if (!state.selected && batches.length) state.selected = batches[0].id;
+    renderBatches(batches);
+    if (state.selected) {
+      const q = new URLSearchParams({ status: state.tab, q: state.search, page: state.page });
+      renderDetail(await api(`/api/batches/${state.selected}?${q}`));
+    }
+  } catch (err) { toast(err.message, true); }
+}
+refresh();
+setInterval(() => { if (!document.hidden) refresh(); }, 3000);
+</script>
+</body>
+</html>

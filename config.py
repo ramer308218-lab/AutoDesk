@@ -1,0 +1,149 @@
+"""Settings, read from the .env file next to this script."""
+
+import os
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from zoneinfo import ZoneInfo
+
+from dotenv import load_dotenv
+
+REQUIRED = ("TELEGRAM_BOT_TOKEN", "PAYSTACK_SECRET_KEY", "OWNER_TELEGRAM_ID", "CHARGE_EMAIL")
+
+
+@dataclass(frozen=True)
+class Config:
+    telegram_token: str
+    paystack_secret: str
+    owner_ids: frozenset
+    charge_email: str
+    max_charge_pesewas: int
+    daily_limit_pesewas: int
+    tz: ZoneInfo
+    db_path: str
+
+    @property
+    def live(self) -> bool:
+        return self.paystack_secret.startswith("sk_live_")
+
+
+def _ghs_to_pesewas(name: str, default: str) -> int:
+    raw = os.getenv(name, default).strip()
+    try:
+        value = Decimal(raw)
+    except InvalidOperation:
+        raise SystemExit(f"{name} must be a number of cedis, got {raw!r}")
+    if value <= 0:
+        raise SystemExit(f"{name} must be more than 0")
+    return int(value * 100)
+
+
+@dataclass(frozen=True)
+class WebConfig:
+    paystack_secret: str
+    dashboard_user: str
+    dashboard_password: str
+    charge_email: str
+    customer_email_domain: str | None
+    max_charge_pesewas: int
+    send_per_minute: float
+    max_open_prompts: int
+    prompt_timeout_s: int
+    tz: ZoneInfo
+    db_path: str
+    host: str
+    port: int
+    business_name: str = "Our business"
+    public_base_url: str | None = None          # needed for the customer card sign-up link
+    card_consent_text: str = ""
+    card_verify_pesewas: int = 10               # small first charge that confirms the card
+    card_refund_verify: bool = True
+    card_action_timeout_s: int = 86400          # how long a "bank check" link stays open
+
+    @property
+    def live(self) -> bool:
+        return self.paystack_secret.startswith("sk_live_")
+
+    @property
+    def consent_text(self) -> str:
+        return self.card_consent_text or DEFAULT_CONSENT.format(business=self.business_name)
+
+
+DEFAULT_CONSENT = ("I authorise {business} to charge this card for payments I have agreed with them. "
+                   "I can ask {business} to remove my card at any time.")
+
+
+def _int_setting(name: str, default: str, low: int, high: int) -> int:
+    raw = os.getenv(name, default).strip()
+    if not raw.isdigit() or not (low <= int(raw) <= high):
+        raise SystemExit(f"{name} must be a whole number from {low} to {high}, got {raw!r}")
+    return int(raw)
+
+
+def load_web_config() -> WebConfig:
+    load_dotenv()
+    missing = [k for k in ("PAYSTACK_SECRET_KEY", "DASHBOARD_PASSWORD", "CHARGE_EMAIL")
+               if not os.getenv(k, "").strip()]
+    if missing:
+        raise SystemExit("Missing settings in .env: " + ", ".join(missing))
+    secret = os.environ["PAYSTACK_SECRET_KEY"].strip()
+    if not secret.startswith(("sk_test_", "sk_live_")):
+        raise SystemExit("PAYSTACK_SECRET_KEY should start with sk_test_ or sk_live_")
+    password = os.environ["DASHBOARD_PASSWORD"].strip()
+    if len(password) < 10 or password == "change-me-to-something-long":
+        raise SystemExit("Set DASHBOARD_PASSWORD in .env to your own password (at least 10 characters)")
+    domain = os.getenv("CUSTOMER_EMAIL_DOMAIN", "").strip().lstrip("@") or None
+    business = os.getenv("BUSINESS_NAME", "").strip() or "Our business"
+    public_url = os.getenv("PUBLIC_BASE_URL", "").strip().rstrip("/") or None
+    if public_url and not public_url.startswith(("https://", "http://localhost", "http://127.0.0.1")):
+        raise SystemExit("PUBLIC_BASE_URL must start with https:// (customers enter card details there)")
+    consent = os.getenv("CARD_CONSENT_TEXT", "").strip()
+    return WebConfig(
+        business_name=business,
+        public_base_url=public_url,
+        card_consent_text=consent,
+        card_verify_pesewas=_ghs_to_pesewas("CARD_VERIFY_AMOUNT_GHS", "0.10"),
+        card_refund_verify=os.getenv("CARD_REFUND_VERIFY", "true").strip().lower() not in ("false", "0", "no"),
+        card_action_timeout_s=_int_setting("CARD_CHECK_TIMEOUT_HOURS", "24", 1, 168) * 3600,
+        paystack_secret=secret,
+        dashboard_user=os.getenv("DASHBOARD_USER", "admin").strip() or "admin",
+        dashboard_password=password,
+        charge_email=os.environ["CHARGE_EMAIL"].strip(),
+        customer_email_domain=domain,
+        max_charge_pesewas=_ghs_to_pesewas("MAX_CHARGE_GHS", "500"),
+        send_per_minute=_int_setting("SEND_PER_MINUTE", "60", 1, 600),
+        max_open_prompts=_int_setting("MAX_OPEN_PROMPTS", "150", 1, 5000),
+        prompt_timeout_s=_int_setting("PROMPT_TIMEOUT_SECONDS", "300", 200, 3600),
+        tz=ZoneInfo(os.getenv("TIMEZONE", "Africa/Accra").strip()),
+        db_path=os.getenv("BULK_DB_PATH", "bulk.db").strip(),
+        host=os.getenv("WEB_HOST", "127.0.0.1").strip(),
+        port=_int_setting("WEB_PORT", "8000", 1, 65535),
+    )
+
+
+def load_config() -> Config:
+    load_dotenv()
+    missing = [key for key in REQUIRED if not os.getenv(key, "").strip()]
+    if missing:
+        raise SystemExit("Missing settings in .env: " + ", ".join(missing))
+
+    secret = os.environ["PAYSTACK_SECRET_KEY"].strip()
+    if not secret.startswith(("sk_test_", "sk_live_")):
+        raise SystemExit("PAYSTACK_SECRET_KEY should start with sk_test_ or sk_live_")
+
+    try:
+        owner_ids = frozenset(
+            int(part) for part in os.environ["OWNER_TELEGRAM_ID"].replace(" ", "").split(",") if part
+        )
+    except ValueError:
+        raise SystemExit("OWNER_TELEGRAM_ID must be your numeric Telegram user ID (comma-separate several)")
+
+    return Config(
+        telegram_token=os.environ["TELEGRAM_BOT_TOKEN"].strip(),
+        paystack_secret=secret,
+        owner_ids=owner_ids,
+        charge_email=os.environ["CHARGE_EMAIL"].strip(),
+        max_charge_pesewas=_ghs_to_pesewas("MAX_CHARGE_GHS", "500"),
+        daily_limit_pesewas=_ghs_to_pesewas("DAILY_LIMIT_GHS", "1000"),
+        tz=ZoneInfo(os.getenv("TIMEZONE", "Africa/Accra").strip()),
+        db_path=os.getenv("DB_PATH", "autodebit.db").strip(),
+    )

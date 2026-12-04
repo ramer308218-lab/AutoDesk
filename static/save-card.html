@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Save your card</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 16px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background: #f4f5f7; color: #1d232b; }
+  .box { max-width: 460px; margin: 6vh auto; background: #fff; border: 1px solid #e3e6ea; border-radius: 12px; padding: 26px; }
+  @media (max-width: 500px) { .box { margin: 0; border-radius: 0; border: none; min-height: 100vh; } }
+  .biz { font-size: 13px; font-weight: 700; color: #1f5fbf; letter-spacing: .03em; text-transform: uppercase; }
+  h1 { font-size: 22px; margin: 4px 0 6px; }
+  p.lead { color: #4b5560; margin: 0 0 16px; font-size: 15px; }
+  label { display: block; font-weight: 600; font-size: 14px; margin: 14px 0 5px; }
+  input[type=text], input[type=email], input[type=tel] { width: 100%; font: inherit; padding: 11px 12px; border: 1px solid #cdd2d8; border-radius: 8px; }
+  input:focus { outline: 2px solid #e8f0fc; border-color: #1f5fbf; }
+  .consent { display: flex; gap: 10px; align-items: flex-start; background: #f8f9fb; border: 1px solid #e3e6ea; border-radius: 8px;
+             padding: 12px; margin-top: 18px; font-size: 14px; font-weight: 400; cursor: pointer; }
+  .consent input { margin-top: 3px; width: 18px; height: 18px; flex: none; }
+  button { width: 100%; margin-top: 18px; font: inherit; font-weight: 700; padding: 13px; border-radius: 8px; border: none;
+           background: #1f5fbf; color: #fff; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: not-allowed; }
+  .small { font-size: 13px; color: #6a7480; margin-top: 14px; }
+  .err { background: #fbe9e7; color: #b3261e; border-radius: 8px; padding: 10px 12px; font-size: 14px; margin-top: 14px; display: none; }
+  .test { background: #fdf2dc; color: #6b4500; border-radius: 8px; padding: 8px 12px; font-size: 13px; margin-bottom: 14px; display: none; }
+</style>
+</head>
+<body>
+<div class="box">
+  <div id="test" class="test">Test mode: use a Paystack test card. No real money moves.</div>
+  <div class="biz" id="biz"></div>
+  <h1>Save your card for automatic payments</h1>
+  <p class="lead">Pay <b id="amt">a small amount</b> once by card to confirm it<span id="refund">. It's refunded straight away</span>.
+    After that, agreed payments are charged to this card automatically, without you approving each one.</p>
+
+  <form id="form" novalidate>
+    <label for="name">Full name</label>
+    <input id="name" type="text" autocomplete="name" maxlength="80" required>
+    <label for="phone">Phone number <span style="font-weight:400;color:#6a7480">(the one we have for you)</span></label>
+    <input id="phone" type="tel" autocomplete="tel" placeholder="024 123 4567" required>
+    <label for="email">Email</label>
+    <input id="email" type="email" autocomplete="email" required>
+    <label class="consent"><input id="consent" type="checkbox"><span id="consent-text"></span></label>
+    <div id="err" class="err"></div>
+    <button id="go" type="submit">Continue to secure card payment</button>
+  </form>
+  <p class="small">You'll enter your card details on Paystack's secure page. We never see your full card number.</p>
+</div>
+<script>
+const token = location.pathname.split("/").filter(Boolean).pop();
+const $ = (id) => document.getElementById(id);
+function showError(text) { const e = $("err"); e.textContent = text; e.style.display = "block"; }
+
+fetch(`/api/public/save-card/${token}`).then(r => r.ok ? r.json() : Promise.reject()).then(info => {
+  $("biz").textContent = info.business;
+  document.title = "Save your card · " + info.business;
+  $("amt").textContent = info.verify_amount_text;
+  $("refund").hidden = !info.refund;
+  $("consent-text").textContent = info.consent;
+  $("test").style.display = info.live ? "none" : "block";
+}).catch(() => { showError("This link is not valid any more. Please ask for a new one."); $("go").disabled = true; });
+
+$("form").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("err").style.display = "none";
+  if (!$("name").value.trim() || !$("phone").value.trim() || !$("email").value.trim()) { showError("Please fill in every field."); return; }
+  if (!$("consent").checked) { showError("Please tick the box to agree before continuing."); return; }
+  $("go").disabled = true; $("go").textContent = "Opening secure payment…";
+  try {
+    const res = await fetch(`/api/public/save-card/${token}`, { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: $("name").value, phone: $("phone").value, email: $("email").value, consent: true }) });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(typeof body.detail === "string" ? body.detail : "Something went wrong. Please try again.");
+    window.location.href = body.authorization_url;
+  } catch (err) {
+    showError(err.message); $("go").disabled = false; $("go").textContent = "Continue to secure card payment";
+  }
+});
+</script>
+</body>
+</html>
